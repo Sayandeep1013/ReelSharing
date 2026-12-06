@@ -4,7 +4,7 @@ This optional companion app adds **Save to ReelSharing** to Android's system Sha
 
 1. Open ReelSharing once and sign in with the same Google account as your web vault.
 2. In Instagram, YouTube, or Reddit, use **Share** and choose the phone's system share sheet. If Instagram first shows its own friends list, use its external **Share to…** action.
-3. Select **Save to ReelSharing** and tap **Save** on the small confirmation dialog. The dialog goes away after the server accepts the link. You stay in the source app's task and can keep browsing while the video processes.
+3. Select **Save to ReelSharing** and tap **Save** on the small confirmation dialog. If you're signed out, finish Google sign-in in the browser first; ReelSharing returns to the original link's confirmation, even if Android recreated the share window. The dialog goes away after the server accepts the link. You stay in the source app's task and can keep browsing while the video processes.
 4. Check your ReelSharing vault for the resulting note. “Queued” confirms a note receipt, not that video processing succeeded.
 
 The prompt ensures Android intents from other apps cannot trigger a job without user confirmation. No storage permissions are needed. This app accepts links, not video files from the share sheet. Reddit text posts and other pages with no supported video can still fail in the existing backend; access to private/blocked videos and platform restrictions are unchanged. If a request takes too long or loses connectivity, check the vault before resubmitting.
@@ -28,7 +28,7 @@ The CI build intentionally does not include production settings. Install a confi
 
 ## Smoke test
 
-Open the app, sign in, then use **Share** in Instagram, YouTube, and Reddit with one public video each. Verify the share dialog identifies the correct host, the source app resumes after the queue acknowledgment, each share creates one note in the same logged-in vault, and a cancelled share creates no note. Also verify signed-out state, an invalid/non-link payload, cold start or unreachable API, and session renewal. Use only videos you have permission to process.
+Open the app, sign in, then use **Share** in Instagram, YouTube, and Reddit with one public video each. Verify the share dialog identifies the correct host, the source app resumes after the queue acknowledgment, each share creates one note in the same logged-in vault, and a cancelled share creates no note. Also verify signed-out state, an invalid/non-link payload, cold start or unreachable API, and session renewal. First-share regression: sign out, share a video from another app, sign in once, and verify the original link's confirmation returns without sharing it a second time. Tap **Save** once and check for a single note; cancelling should leave no note. Also test reopening ReelSharing between the browser callback and tapping **Save**. Use only videos you have permission to process.
 
 A debugger can exercise the activity entry point with:
 

@@ -19,6 +19,10 @@ final class ReelClient {
     static final String REDIRECT = "dev.reelsharing.share://auth/callback";
     private static final String SESSION = "session";
     private static final String PKCE = "pkce";
+    private static final String RETURN_SHARE = "return-share";
+    // Android can deliver the callback through a different activity/task.
+    static final java.util.concurrent.ExecutorService IO =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
     private static final String AUTH = base(BuildConfig.SUPABASE_URL) + "/auth/v1";
     private static final String API = base(BuildConfig.API_URL);
     private static final long TEN_MINUTES_MS = 10 * 60 * 1000;
@@ -37,14 +41,29 @@ final class ReelClient {
         return store.read(SESSION) != null;
     }
 
-    Uri newLogin() throws Exception {
+    Uri newLogin(String sharedLink) throws Exception {
         byte[] bytes = new byte[32];
         new SecureRandom().nextBytes(bytes);
         String verifier = b64(bytes);
         String challenge = b64(MessageDigest.getInstance("SHA-256")
                 .digest(verifier.getBytes(StandardCharsets.US_ASCII)));
+        // If the browser didn't return and the user restarts from the launcher,
+        // keep the previously selected link instead of overwriting it with null.
+        String pendingLink = ShareLinks.extract(sharedLink);
+        if (pendingLink == null) {
+            try {
+                String previous = store.read(PKCE);
+                if (previous != null) {
+                    JSONObject flow = new JSONObject(previous);
+                    if (flow.getLong("until") >= System.currentTimeMillis()) {
+                        pendingLink = ShareLinks.extract(flow.optString("link", null));
+                    }
+                }
+            } catch (Exception ignored) { }
+        }
         store.write(PKCE, new JSONObject().put("v", verifier)
-                .put("until", System.currentTimeMillis() + TEN_MINUTES_MS).toString());
+                .put("until", System.currentTimeMillis() + TEN_MINUTES_MS)
+                .put("link", pendingLink).toString());
         return Uri.parse(AUTH + "/authorize").buildUpon()
                 .appendQueryParameter("provider", "google")
                 .appendQueryParameter("redirect_to", REDIRECT)
@@ -54,13 +73,13 @@ final class ReelClient {
     }
 
     void completeLogin(Uri uri) throws Exception {
-        if (uri == null || !"dev.reelsharing.share".equals(uri.getScheme())
-                || !"auth".equals(uri.getEncodedAuthority()) || !"/callback".equals(uri.getPath())) {
+        if (!AuthReturn.isCallback(uri == null ? null : uri.toString())) {
             throw new IOException("Invalid sign-in callback.");
         }
-        String code = uri.getQueryParameter("code");
+        String code = AuthReturn.code(uri.toString());
         String pending = store.read(PKCE);
-        if (pending == null || code == null || code.isEmpty() || code.length() > 1024) {
+        if (pending == null && hasSession()) return; // Duplicate callback, already saved.
+        if (pending == null || code == null) {
             throw new IOException("No matching sign-in. Please try again.");
         }
         JSONObject flow = new JSONObject(pending);
@@ -71,12 +90,43 @@ final class ReelClient {
         JSONObject session = token("pkce", new JSONObject().put("auth_code", code)
                 .put("code_verifier", flow.getString("v")));
         saveSession(session);
-        store.remove(PKCE);
+        try {
+            String pendingLink = ShareLinks.extract(flow.optString("link", null));
+            if (pendingLink != null) {
+                store.write(RETURN_SHARE, new JSONObject().put("link", pendingLink)
+                        .put("until", System.currentTimeMillis() + TEN_MINUTES_MS).toString());
+            }
+        } catch (Exception ignored) {
+            // Sign-in is durable; an optional link handoff must not invalidate it.
+        } finally {
+            store.remove(PKCE);
+        }
+    }
+
+    String returnShare() {
+        synchronized (ReelClient.class) {
+            String raw = store.read(RETURN_SHARE);
+            if (raw == null) return null;
+            try {
+                JSONObject share = new JSONObject(raw);
+                if (share.getLong("until") >= System.currentTimeMillis()) {
+                    return ShareLinks.extract(share.optString("link", null));
+                }
+            } catch (Exception ignored) { }
+            return null;
+        }
+    }
+
+    void discardReturnShare(String link) {
+        synchronized (ReelClient.class) {
+            if (link != null && link.equals(returnShare())) store.remove(RETURN_SHARE);
+        }
     }
 
     synchronized void signOut() {
         store.remove(SESSION);
         store.remove(PKCE);
+        store.remove(RETURN_SHARE);
     }
 
     synchronized void queue(String url) throws Exception {

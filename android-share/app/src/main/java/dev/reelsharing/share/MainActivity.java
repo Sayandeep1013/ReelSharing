@@ -15,24 +15,24 @@ import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
-    // Serialize session refresh and writes even when multiple Android tasks
-    // launch this share target.
-    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
+    static final String AUTH_RETURNED = "dev.reelsharing.share.AUTH_RETURNED";
     private ReelClient client;
     private AlertDialog dialog;
     private String sharedLink;
     private boolean busy;
+    private boolean waitingForLogin;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         setFinishOnTouchOutside(false);
         client = new ReelClient(getApplicationContext());
-        if (state != null) sharedLink = state.getString("sharedLink");
-        if (state != null && state.getBoolean("busy")) {
+        if (state != null) {
+            sharedLink = state.getString("sharedLink");
+            waitingForLogin = state.getBoolean("waitingForLogin");
+        }
+        if (state != null && state.getBoolean("queueBusy")) {
             // A recreated UI cannot know if the prior POST was accepted.
             showEnd("Check your ReelSharing vault",
                     "A request may have reached the server. Check before sharing again.");
@@ -41,10 +41,18 @@ public final class MainActivity extends Activity {
         handle(getIntent());
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        if (waitingForLogin && !busy && client != null && client.hasSession()) {
+            resumeAuthenticatedShare();
+        }
+    }
+
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putString("sharedLink", sharedLink);
-        state.putBoolean("busy", busy);
+        state.putBoolean("waitingForLogin", waitingForLogin);
+        state.putBoolean("queueBusy", busy && sharedLink != null && !waitingForLogin);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -63,8 +71,9 @@ public final class MainActivity extends Activity {
                     "This build needs the ReelSharing API and Supabase project settings.");
             return;
         }
-        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
-            completeLogin(intent.getData());
+        if (AUTH_RETURNED.equals(intent.getAction())) {
+            if (client.hasSession()) resumeAuthenticatedShare();
+            else showAccount();
             return;
         }
         if (Intent.ACTION_SEND.equals(intent.getAction())) {
@@ -77,8 +86,26 @@ public final class MainActivity extends Activity {
             showShare();
             return;
         }
+        if (client.hasSession() && client.returnShare() != null) {
+            resumeAuthenticatedShare();
+            return;
+        }
         sharedLink = null;
-        showAccount();
+        if (waitingForLogin && !client.hasSession()) showWaiting();
+        else showAccount();
+    }
+
+    private void resumeAuthenticatedShare() {
+        waitingForLogin = false;
+        String handoff = client.returnShare();
+        if (handoff != null) sharedLink = handoff;
+        if (sharedLink != null) showShare();
+        else showAccount();
+    }
+
+    private void cancelShare() {
+        client.discardReturnShare(sharedLink);
+        finish();
     }
 
     private String extract(Intent intent) {
@@ -109,14 +136,14 @@ public final class MainActivity extends Activity {
                     .setTitle("Sign in to save links")
                     .setMessage("Use the same Google account as your ReelSharing vault.")
                     .setPositiveButton("Sign in with Google", (d, w) -> startLogin())
-                    .setNegativeButton("Cancel", (d, w) -> finish()));
+                    .setNegativeButton("Cancel", (d, w) -> cancelShare()));
             return;
         }
         display(new AlertDialog.Builder(this)
                 .setTitle("Save to ReelSharing?")
-                .setMessage("Add this link from " + host + " to your video vault.")
+                .setMessage("Add this link from " + host + " to your video vault. Nothing is saved until you tap Save.")
                 .setPositiveButton("Save", (d, w) -> submit(link))
-                .setNegativeButton("Cancel", (d, w) -> finish()));
+                .setNegativeButton("Cancel", (d, w) -> cancelShare()));
     }
 
     private void showAccount() {
@@ -129,7 +156,7 @@ public final class MainActivity extends Activity {
         if (client.hasSession()) {
             pane.setNeutralButton("Sign out on this device", (d, w) -> {
                 progress("Signing out…");
-                IO.execute(() -> {
+                ReelClient.IO.execute(() -> {
                     client.signOut();
                     ui(() -> { busy = false; showAccount(); });
                 });
@@ -141,57 +168,56 @@ public final class MainActivity extends Activity {
     }
 
     private void startLogin() {
+        waitingForLogin = true;
         progress("Opening Google sign-in…");
-        IO.execute(() -> {
+        ReelClient.IO.execute(() -> {
             try {
-                Uri url = client.newLogin();
+                Uri url = client.newLogin(sharedLink);
                 ui(() -> {
                     busy = false;
                     try {
                         startActivity(new Intent(Intent.ACTION_VIEW, url)
                                 .addCategory(Intent.CATEGORY_BROWSABLE));
-                        display(new AlertDialog.Builder(this)
-                                .setTitle("Waiting for Google sign-in…")
-                                .setMessage("Finish signing in in your browser.")
-                                .setNegativeButton("Close", (d, w) -> finish()));
+                        showWaiting();
                     } catch (RuntimeException e) {
+                        waitingForLogin = false;
                         showEnd("Couldn't open sign-in", "Make sure a browser is installed and try again.");
                     }
                 });
             } catch (Exception e) {
-                ui(() -> showEnd("Couldn't start sign-in", "Close ReelSharing and try again."));
+                ui(() -> {
+                    waitingForLogin = false;
+                    showEnd("Couldn't start sign-in", "Close ReelSharing and try again.");
+                });
             }
         });
     }
 
-    private void completeLogin(Uri uri) {
-        progress("Finishing sign-in…");
-        IO.execute(() -> {
-            try {
-                client.completeLogin(uri);
-                ui(() -> {
-                    busy = false;
-                    if (sharedLink != null) showShare();
-                    else showAccount();
-                });
-            } catch (Exception e) {
-                ui(() -> showEnd("Couldn't sign in",
-                        "Try signing in again using your ReelSharing Google account."));
-            }
-        });
+    private void showWaiting() {
+        display(new AlertDialog.Builder(this)
+                .setTitle("Waiting for Google sign-in")
+                .setMessage("Finish sign-in in your browser and let it open ReelSharing. If you end up on the website instead, the Android OAuth redirect may not be enabled.")
+                .setPositiveButton("Restart sign-in", (d, w) -> startLogin())
+                .setNegativeButton("Close", (d, w) -> finish()));
     }
 
     private void submit(String url) {
         progress("Adding link to ReelSharing…");
-        IO.execute(() -> {
+        ReelClient.IO.execute(() -> {
             try {
                 client.queue(url);
+                client.discardReturnShare(url);
                 ui(() -> { toast("Queued in ReelSharing"); finish(); });
             } catch (ReelClient.SignInRequired e) {
                 ui(() -> { busy = false; showShare(); });
             } catch (Exception e) {
-                ui(() -> showEnd("Couldn't confirm the save",
-                        "Check the ReelSharing vault before sharing again. If it's missing, check your connection and try again."));
+                ui(() -> {
+                    busy = false;
+                    display(new AlertDialog.Builder(this).setTitle("Couldn't confirm the save")
+                            .setMessage("Check your vault first. If the link is missing, retry the same link.")
+                            .setPositiveButton("Retry this link", (d, w) -> submit(url))
+                            .setNegativeButton("Close", (d, w) -> finish()));
+                });
             }
         });
     }
@@ -220,7 +246,10 @@ public final class MainActivity extends Activity {
     private void display(AlertDialog.Builder builder) {
         if (dialog != null) dialog.dismiss();
         dialog = builder.create();
-        dialog.setOnCancelListener(d -> finish());
+        dialog.setOnCancelListener(d -> {
+            if (sharedLink != null && !waitingForLogin) cancelShare();
+            else finish();
+        });
         dialog.show();
     }
 

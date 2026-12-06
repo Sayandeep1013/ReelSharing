@@ -30,10 +30,12 @@ jobs:
         run: |
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
           test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2"
-      - name: Test shared link parsing
+      - name: Test share links and OAuth callbacks
         run: |
           classes="$(mktemp -d)"
-          javac -d "$classes" app/src/main/java/dev/reelsharing/share/ShareLinks.java tests/ShareLinksTest.java
+          src=app/src/main/java/dev/reelsharing/share
+          javac -d "$classes" "$src/ShareLinks.java" "$src/AuthReturn.java" tests/ShareLinksTest.java tests/AuthReturnTest.java
           java -cp "$classes" dev.reelsharing.share.ShareLinksTest
+          java -cp "$classes" dev.reelsharing.share.AuthReturnTest
       - name: Build and lint the Android app
         run: gradle --no-daemon :app:assembleDebug :app:lintDebug

@@ -16,6 +16,11 @@
                 <data android:mimeType="text/plain" />
                 <data android:mimeType="text/uri-list" />
             </intent-filter>
+        </activity>
+        <activity android:name=".AuthCallbackActivity" android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@android:style/Theme.Material.Light.Dialog.NoActionBar"
+            android:excludeFromRecents="true" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

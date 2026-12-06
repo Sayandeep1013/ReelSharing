@@ -7,6 +7,12 @@ export function processingFailure(platform: string, diagnostic: string | null): 
   if (platform === "youtube" && /bot/.test(detail) && /confirm|sign.?in/.test(detail)) {
     return { reason: "YouTube blocked the automated fetch. The video was not downloaded.", nextStep: uploadAlternative };
   }
+  if (platform === "youtube" && /blocked automated caption retrieval/.test(detail)) {
+    return { reason: "YouTube blocked automated caption access. No note was generated.", nextStep: uploadAlternative };
+  }
+  if (platform === "youtube" && /captions|english captions/.test(detail)) {
+    return { reason: "ReelSharing couldn’t get usable YouTube captions, so it didn’t generate a note from the title alone.", nextStep: uploadAlternative };
+  }
   if (platform === "instagram" && /log.?in|sign.?in|private|cookies|authentication/.test(detail)) {
     return { reason: "Instagram required access the server doesn’t have. The reel was not downloaded.", nextStep: uploadAlternative };
   }

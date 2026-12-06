@@ -1,12 +1,14 @@
 """
-YouTube-specific data fetching using youtube-transcript-api + oEmbed.
-Bypasses yt-dlp download entirely to avoid bot detection on server IPs.
+YouTube-specific metadata and caption retrieval.
+If captions are unavailable, stop rather than trying to download the video.
 """
 import re
 import logging
 import httpx
 from youtube_transcript_api import (
     YouTubeTranscriptApi,
+    IpBlocked,
+    RequestBlocked,
     TranscriptsDisabled,
     NoTranscriptFound,
 )
@@ -69,35 +71,34 @@ async def get_metadata(url: str, video_id: str) -> dict:
         }
 
 
+class YouTubeCaptionsUnavailable(RuntimeError):
+    """The note cannot be generated without evidence from the video."""
+
+
 def get_transcript(video_id: str) -> list[dict]:
-    """
-    Fetch transcript via YouTube's caption API.
-    Returns [{start, end, text}] compatible with the rest of the pipeline.
-    """
+    """Read available English captions. Do not retry blocked requests."""
+    if not video_id:
+        raise YouTubeCaptionsUnavailable("The YouTube link could not be recognized.")
     logger.info("YouTube transcript API: fetching video_id=%s", video_id)
     try:
-        try:
-            entries = YouTubeTranscriptApi.get_transcript(video_id, languages=["en", "en-US", "en-GB"])
-        except NoTranscriptFound:
-            transcript_list = YouTubeTranscriptApi.list_transcripts(video_id)
-            transcript = transcript_list.find_generated_transcript(["en"])
-            entries = transcript.fetch()
+        entries = YouTubeTranscriptApi().fetch(video_id, languages=["en", "en-US", "en-GB"])
+    except (IpBlocked, RequestBlocked) as exc:
+        logger.warning("YouTube blocked caption retrieval for %s", video_id)
+        raise YouTubeCaptionsUnavailable("YouTube blocked automated caption retrieval.") from exc
+    except (TranscriptsDisabled, NoTranscriptFound) as exc:
+        logger.info("No accessible English captions for %s", video_id)
+        raise YouTubeCaptionsUnavailable("No accessible English captions on YouTube.") from exc
+    except Exception as exc:
+        logger.warning("YouTube caption retrieval failed for %s: %s", video_id, type(exc).__name__)
+        raise YouTubeCaptionsUnavailable("YouTube captions could not be retrieved.") from exc
 
-        segments = [
-            {
-                "start": e["start"],
-                "end": e["start"] + e["duration"],
-                "text": e["text"].strip(),
-            }
-            for e in entries
-            if e.get("text", "").strip()
-        ]
-        logger.info("YouTube transcript API: %d segments fetched", len(segments))
-        return segments
+    segments = [
+        {"start": entry.start, "end": entry.start + entry.duration, "text": entry.text.strip()}
+        for entry in entries
+        if entry.text and entry.text.strip()
+    ]
+    if not segments:
+        raise YouTubeCaptionsUnavailable("YouTube returned no usable captions.")
 
-    except TranscriptsDisabled:
-        logger.warning("YouTube transcript API: captions disabled for %s", video_id)
-        return []
-    except Exception as e:
-        logger.warning("YouTube transcript API failed for %s: %s", video_id, e)
-        return []
+    logger.info("YouTube transcript API: %d segments fetched", len(segments))
+    return segments

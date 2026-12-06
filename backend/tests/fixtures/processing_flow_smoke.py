@@ -1,0 +1,281 @@
+"""Offline FastAPI smoke test; run from the backend directory with PYTHONPATH=."""
+import copy
+import json
+import os
+import pathlib
+import subprocess
+import tempfile
+import unittest
+from types import SimpleNamespace as NS
+from urllib.parse import quote
+from unittest.mock import AsyncMock, patch
+
+def setup_fixture():
+    # Clear proxy variables because the client constructors read them even
+    # though all external boundaries are replaced before requests are sent.
+    for key in list(os.environ):
+        if key.lower() in {"all_proxy", "https_proxy", "http_proxy"}:
+            os.environ.pop(key)
+    os.environ.update(
+        SUPABASE_URL="https://fixtures.invalid", SUPABASE_ANON_KEY="fixture", SUPABASE_SERVICE_ROLE_KEY="fixture",
+        GROQ_TEXT_API_KEY="fixture", GROQ_VISION_API_KEY="fixture", JINA_API_KEY="fixture", TAVILY_API_KEY="fixture",
+    )
+
+class Query:
+    def __init__(self, db, name):
+        self.db, self.name, self.operation, self.args = db, name, "select", None
+        self.filters, self.one, self.take = [], False, None
+
+    def insert(self, args):
+        self.operation, self.args = "insert", args
+        return self
+
+    def upsert(self, args, **kwargs):
+        self.operation, self.args = "insert", args
+        return self
+
+    def update(self, args):
+        self.operation, self.args = "update", args
+        return self
+
+    def select(self, *_): return self
+    def order(self, *a, **k): return self
+    def eq(self, field, value):
+        self.filters.append((field, value))
+        return self
+
+    def single(self):
+        self.one = True
+        return self
+
+    def limit(self, size):
+        self.take = size
+        return self
+
+    def execute(self):
+        table = self.db.tables[self.name]
+        if self.operation == "insert":
+            rows = [copy.deepcopy(x) for x in self.args] if isinstance(self.args, list) else [copy.deepcopy(self.args)]
+            for row in rows:
+                row.setdefault("id", f"{self.name}-{len(table) + 1}")
+                table.append(row)
+                if self.name == "notes": self.db.transitions.setdefault(row["id"], []).append(row["status"])
+            return NS(data=copy.deepcopy(rows))
+        rows = [row for row in table if all(row.get(field) == value for field, value in self.filters)]
+        if self.operation == "update":
+            for row in rows:
+                row.update(copy.deepcopy(self.args))
+                if self.name == "notes" and "status" in self.args:
+                    self.db.transitions[row["id"]].append(row["status"])
+            return NS(data=copy.deepcopy(rows))
+        if self.name == "notes":
+            rows = [{**row, "note_frames": [frame for frame in self.db.tables["note_frames"] if frame["note_id"] == row["id"]],
+                "note_tags": [tag for tag in self.db.tables["note_tags"] if tag["note_id"] == row["id"]]} for row in rows]
+        return NS(data=copy.deepcopy((rows[0] if rows else None) if self.one else rows[:self.take]))
+
+class FakeSupabase:
+    def __init__(self):
+        self.tables = {key: [] for key in ("notes", "note_frames", "note_tags", "note_embeddings")}
+        self.uploaded, self.transitions = {}, {}
+        self.auth, self.storage = self, self
+        self.reject_images = 0
+
+    def table(self, name): return Query(self, name)
+
+    def get_user(self, token):
+        if token not in {"u1", "u2"}: raise ValueError("expired")
+        return NS(user=NS(id=token))
+
+    def from_(self, bucket):
+        assert bucket == "frames"
+        return self
+
+    def upload(self, path, data, **kwargs):
+        if not data.startswith(b"\xff\xd8"): raise AssertionError("Expected a real JPEG")
+        if self.reject_images:
+            self.reject_images -= 1
+            raise OSError("fixture storage error")
+        self.uploaded[path] = bytes(data)
+
+    def get_public_url(self, path): return "https://storage.invalid/" + quote(path)
+
+class ReelEndToEnd(unittest.TestCase):
+    def setUp(self):
+        self.db = FakeSupabase()
+        self.client = TestClient(app)
+        self.headers = {"Authorization": "Bearer u1"}
+        for module in (notes, process, processor):
+            p = patch.object(module, "supabase", self.db)
+            p.start(); self.addCleanup(p.stop)
+        self.work = tempfile.TemporaryDirectory()
+        self.addCleanup(self.work.cleanup)
+        self.clip = pathlib.Path(self.work.name) / "fixture.mp4"
+        subprocess.run([processor.extractor.FFMPEG, "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=128x96:rate=15", "-f", "lavfi", "-i", "sine=frequency=450:sample_rate=16000",
+            "-t", "6", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(self.clip)], check=True)
+
+    def fixture_providers(self):
+        providers = processor
+        async def transcript(path):
+            assert pathlib.Path(path).stat().st_size > 1000
+            return [{"text": "Add two apples.", "start": 1, "end": 2}]
+
+        async def vision(frames):
+            assert frames and all(pathlib.Path(f["path"]).read_bytes().startswith(b"\xff\xd8") for f in frames)
+            return [{**frame, "description": "Apples and a mixing bowl"} for frame in frames]
+
+        async def llm(**kwargs):
+            assert "Add two apples" in kwargs["messages"][1]["content"]
+            result = {"title":"Apple recipe", "category":"Other", "summary":"A test recipe.", "key_points":["Add apples"],
+                "suggested_tags":["Cooking"], "content_details":{"type":"recipe","fields":{"ingredients":[
+                    {"text":"Two apples","timestamp_seconds":1}],"steps":[{"text":"Add apples","timestamp_seconds":1}]}}}
+            return NS(choices=[NS(message=NS(content=json.dumps(result)))])
+
+        for obj, method, fn in [
+            (providers.transcriber, "transcribe", transcript), (providers.vision, "analyze_frames", vision),
+            (providers.embedder, "get_embeddings", AsyncMock(side_effect=lambda texts: [[0.0]*1024 for _ in texts])),
+            (providers.researcher, "find_resources", AsyncMock(return_value=[])),
+            (providers.summarizer._client.chat.completions, "create", llm),
+        ]:
+            p = patch.object(obj, method, fn)
+            p.start(); self.addCleanup(p.stop)
+
+    def assert_completed_note(self, accepted, source_thumbnail=None):
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        ack = accepted.json()
+        self.assertEqual(ack["status"], "pending")
+        nid = ack["note_id"]
+        r = self.client.get(f"/notes/{nid}", headers=self.headers)
+        self.assertEqual(r.status_code, 200, r.text)
+        row = r.json()
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(row["category"], "Cooking")
+        self.assertEqual(row["metadata"][DETAILS_KEY]["fields"]["ingredients"][0]["timestamp_seconds"], 1)
+        successful_frames = [f for f in row["note_frames"] if f["public_url"]]
+        self.assertTrue(successful_frames)
+        self.assertEqual(row["thumbnail_url"], source_thumbnail or successful_frames[0]["public_url"])
+        self.assertTrue(self.db.tables["note_embeddings"])
+        self.assertEqual(row["note_tags"][0]["tag"], "cooking")
+        self.assertEqual(self.db.transitions[nid], ["pending", "downloading", "extracting", "transcribing",
+            "analyzing", "analyzing", "embedding", "researching", "summarizing", "done"])
+        other = {"Authorization":"Bearer u2"}
+        self.assertEqual(self.client.get(f"/notes/{nid}", headers=other).status_code, 404)
+        self.assertEqual(self.client.get("/notes/", headers=other).json()["notes"], [])
+        self.assertEqual(len(self.client.get("/notes/?search=apples", headers=self.headers).json()["notes"]), 1)
+        return row
+
+    def test_actual_upload_with_real_audio_frames_and_cover_fallback(self):
+        self.fixture_providers()
+        self.db.reject_images = 1
+        r = self.client.post("/process/upload", headers=self.headers, files={"file": ("fixture.mp4", self.clip.read_bytes(), "video/mp4")})
+        row = self.assert_completed_note(r)
+        self.assertIsNone(row["note_frames"][0]["public_url"])
+        self.assertEqual(row["platform"], "upload")
+
+    def test_actual_url_submission_with_fixture_media_downstream(self):
+        self.fixture_providers()
+        thumb = "https://source.invalid/fixture.jpg"
+        media = AsyncMock(return_value=(str(self.clip), {"title":"Fixture", "duration":6, "thumbnail":thumb, "platform":"instagram"}))
+        with patch.object(processor.downloader, "download_from_url", media):
+            result = self.client.post("/process/url", headers=self.headers, params={"url":"https://www.instagram.com/reel/fixture1/"})
+        row = self.assert_completed_note(result, source_thumbnail=thumb)
+        self.assertEqual(row["duration_seconds"], 6)
+        self.assertEqual(row["platform"], "instagram")
+        media.assert_awaited_once()
+
+    def test_youtube_caption_path_skips_downloader(self):
+        self.fixture_providers()
+        link = "https://youtu.be/AbCDef12345"
+        thumb = "https://source.invalid/youtube.jpg"
+        metadata = AsyncMock(return_value={"title":"Fixture captions", "thumbnail":thumb, "platform":"youtube"})
+        segments = [{"text":"Add two apples.", "start":1, "end":2}]
+        with patch.object(processor.youtube, "get_metadata", metadata), \
+                patch.object(processor.youtube, "YouTubeTranscriptApi") as captions, \
+                patch.object(processor.downloader, "download_from_url", new_callable=AsyncMock) as download:
+            captions.return_value.fetch.return_value = [NS(text="Add two apples.", start=1, duration=1)]
+            r = self.client.post("/process/url", headers=self.headers, params={"url":link})
+        self.assertEqual(r.status_code, 200, r.text)
+        nid = r.json()["note_id"]
+        self.assertEqual(r.json()["status"], "pending")
+        result = self.client.get(f"/notes/{nid}", headers=self.headers).json()
+        self.assertEqual(result["status"], "done")
+        self.assertEqual(result["thumbnail_url"], thumb)
+        self.assertEqual(result["transcript"], segments)
+        self.assertEqual(result["note_frames"], [])
+        self.assertEqual(result["metadata"][DETAILS_KEY]["type"], "recipe")
+        metadata.assert_awaited_once_with(link, "AbCDef12345")
+        captions.return_value.fetch.assert_called_once_with("AbCDef12345", languages=["en", "en-US", "en-GB"])
+        download.assert_not_awaited()
+
+    def test_youtube_missing_or_blocked_captions_never_generate_note(self):
+        from youtube_transcript_api import RequestBlocked, TranscriptsDisabled
+        video_id = "AbCDef12345"
+        link = f"https://youtu.be/{video_id}"
+        thumb = "https://source.invalid/youtube.jpg"
+        for problem, expected_error in (
+            (RequestBlocked(video_id), "blocked automated caption retrieval"),
+            (TranscriptsDisabled(video_id), "No accessible English captions"),
+            (None, "no usable captions"),
+        ):
+            with self.subTest(problem=type(problem).__name__), \
+                    patch.object(processor.youtube, "get_metadata", new_callable=AsyncMock) as meta, \
+                    patch.object(processor.youtube, "YouTubeTranscriptApi") as captions, \
+                    patch.object(processor.downloader, "download_from_url", new_callable=AsyncMock) as download, \
+                    patch.object(processor.summarizer, "generate_structured_note", new_callable=AsyncMock) as llm:
+                meta.return_value = {"title":"Fixture", "thumbnail":thumb, "platform":"youtube"}
+                captions.return_value.fetch.side_effect = problem
+                captions.return_value.fetch.return_value = [NS(text="  ", start=0, duration=1)]
+                posted = self.client.post("/process/url", headers=self.headers, params={"url":link})
+                self.assertEqual(posted.status_code, 200, posted.text)
+                nid = posted.json()["note_id"]
+                note = self.client.get(f"/notes/{nid}", headers=self.headers).json()
+                self.assertEqual(note["status"], "failed")
+                self.assertIn(expected_error, note["error_message"])
+                self.assertEqual(note["thumbnail_url"], thumb)
+                self.assertEqual(self.db.transitions[nid], ["pending", "downloading", "transcribing", "failed"])
+                captions.return_value.fetch.assert_called_once()
+                download.assert_not_awaited()
+                llm.assert_not_awaited()
+
+    def test_provider_block_records_failure_without_cover_or_retry(self):
+        decline = AsyncMock(side_effect=RuntimeError("Instagram login required"))
+        with patch.object(processor.downloader, "download_from_url", decline):
+            result = self.client.post("/process/url", headers=self.headers, params={"url":"https://www.instagram.com/reel/fixture2/"})
+        self.assertEqual(result.status_code, 200)
+        ack = result.json()
+        self.assertEqual(ack["status"], "pending")
+        row = self.client.get(f"/notes/{ack['note_id']}", headers=self.headers).json()
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("login required", row["error_message"])
+        self.assertFalse(row.get("thumbnail_url"))
+        self.assertEqual(row["note_frames"], [])
+        self.assertEqual(self.db.uploaded, {})
+        self.assertEqual(self.db.transitions[ack["note_id"]], ["pending", "downloading", "failed"])
+        decline.assert_awaited_once()
+
+    def test_auth_and_request_validation_before_queue(self):
+        params = {"url":"https://www.instagram.com/reel/fixture3/"}
+        self.assertEqual(self.client.get("/health").json(), {"status": "ok"})
+        self.assertEqual(self.client.post("/process/url", params=params).status_code, 422)
+        self.assertEqual(self.client.post("/process/url", params=params, headers={"Authorization":"Bearer nonexistent"}).status_code, 401)
+        self.assertEqual(self.client.post("/process/url", params={"url":"no-url"}, headers=self.headers).status_code, 400)
+        files = {"file":("fixture.txt", b"not media", "text/plain")}
+        self.assertEqual(self.client.post("/process/upload", files=files, headers={"Authorization":"Bearer nonexistent"}).status_code, 401)
+        self.assertEqual(self.client.post("/process/upload", files=files, headers=self.headers).status_code, 400)
+        self.assertEqual(self.db.tables["notes"], [])
+
+if __name__ == "__main__":
+    from socket import socket
+    # Run only local ASGI, real ffmpeg/OpenCV, and fixtures; block Python network calls.
+    def deny(*args, **kwargs):
+        raise AssertionError("Unexpected external connection")
+
+    with patch.object(socket, "connect", deny), patch.object(socket, "connect_ex", deny):
+        setup_fixture()
+        from fastapi.testclient import TestClient
+        from main import app
+        from routes import notes, process
+        from services import processor
+        from services.content_details import DETAILS_KEY
+
+        unittest.main(verbosity=2)

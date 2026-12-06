@@ -15,6 +15,10 @@ An AI-powered memory vault for saved videos. Paste a link — Instagram Reel, Ti
 
 Transcript alone misses information that only appears on screen (recipe steps, on-screen text, diagrams), so processing includes visual frame analysis, not just audio.
 
+## Android share companion
+
+[Set up the Android companion](./android-share/) to send video links from the system Share menu straight to your existing vault.
+
 ## Screenshots
 
 ![Landing page](screenshots/readme/01-landing.png)

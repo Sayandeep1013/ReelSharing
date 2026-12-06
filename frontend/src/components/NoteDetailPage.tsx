@@ -6,7 +6,7 @@ import { User } from "@supabase/supabase-js";
 import { toast } from "sonner";
 import { ArrowLeft, Brain, ExternalLink, ChevronDown, ChevronUp, Loader2, Trash2, RefreshCw } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
-import { fetchNote, deleteNote, updateCategory } from "@/lib/api";
+import { fetchNote, deleteNote, updateCategory, addContentDetails } from "@/lib/api";
 import { Note } from "@/types";
 import JobStatusBadge from "./JobStatusBadge";
 import TagEditor from "./TagEditor";
@@ -14,10 +14,7 @@ import TranscriptViewer from "./TranscriptViewer";
 import KeyFrameGallery from "./KeyFrameGallery";
 import { useRouter } from "next/navigation";
 
-const CATEGORIES = [
-  "Education", "Cooking", "Fitness", "Tech/Coding", "Finance",
-  "Travel", "Entertainment", "Health", "Design", "Business", "Other",
-];
+import { CATEGORIES, CONTENT_TYPES, clipDuration, formatOffset, getContentDetails, sourceDate } from "@/lib/content-details";
 
 function Section({ title, children, defaultOpen = true }: {
   title: string;
@@ -53,6 +50,7 @@ export default function NoteDetailPage({ noteId, user }: Props) {
   const [note, setNote] = useState<Note | null>(null);
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
+  const [enriching, setEnriching] = useState(false);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -111,6 +109,21 @@ export default function NoteDetailPage({ noteId, user }: Props) {
     } catch { toast.error("Failed to update category"); }
   }
 
+  async function handleAddDetails() {
+    if (!note || !token || enriching) return;
+    setEnriching(true);
+    try {
+      const { metadata, duration_seconds } = await addContentDetails(token, noteId);
+      setNote((prev) => prev ? { ...prev, metadata, duration_seconds } : prev);
+      if (getContentDetails(metadata)) toast.success("Structured details added");
+      else toast.info("No structured details found. Your original note is unchanged.");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Could not extract details");
+    } finally {
+      setEnriching(false);
+    }
+  }
+
   if (loading) {
     return (
       <div
@@ -139,6 +152,10 @@ export default function NoteDetailPage({ noteId, user }: Props) {
     );
   }
 
+  const details = getContentDetails(note.metadata);
+  const duration = clipDuration(note);
+  const published = sourceDate(note.metadata);
+  const canEnrich = Boolean(note.transcript?.length || note.note_frames?.some((frame) => frame.description?.trim() || frame.ocr_text?.trim()));
   const tags = note.note_tags ?? [];
   const frames = (note.note_frames ?? []).sort((a, b) => a.timestamp_seconds - b.timestamp_seconds);
 
@@ -215,14 +232,25 @@ export default function NoteDetailPage({ noteId, user }: Props) {
           <div className="flex items-center gap-2">
             <span className="text-[10px] font-black uppercase tracking-widest text-[#8A8580]">Category:</span>
             <select
+              aria-label="Category"
               value={note.category ?? ""}
               onChange={(e) => handleCategoryChange(e.target.value)}
               className="px-2 py-1 border-2 border-[#1C1C1C] bg-[#F0EDE6] text-[11px] font-black uppercase tracking-wider text-[#1C1C1C] focus:outline-none focus:border-[#E85234]"
             >
               <option value="">Uncategorized</option>
+              {note.category && !CATEGORIES.includes(note.category) && (
+                <option value={note.category}>{note.category}</option>
+              )}
               {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
           </div>
+        </div>
+
+        {/* Clip length, source date and vault save time are different. */}
+        <div className="flex flex-wrap gap-3 text-xs text-[#6B6560]">
+          <span>Saved <time dateTime={note.created_at}>{new Date(note.created_at).toLocaleDateString()}</time></span>
+          <span>Clip length: {duration === null ? "Unavailable" : formatOffset(duration)}</span>
+          {published && <span>Source published: <time dateTime={published}>{published}</time></span>}
         </div>
 
         {/* Thumbnail + summary */}
@@ -239,6 +267,46 @@ export default function NoteDetailPage({ noteId, user }: Props) {
             </div>
           )}
         </div>
+
+        {details ? (
+          <Section title={`Structured details · ${CONTENT_TYPES[details.type]}`}>
+            <p className="text-xs text-[#6B6560] mb-4">AI-extracted from the clip. Time badges mark a position in the original video.</p>
+            {details.type === "massage" && (
+              <p className="text-xs text-[#6B6560] mb-4">Describes the demonstration and the source’s cautions. Not medical advice.</p>
+            )}
+            <div className="grid gap-5 sm:grid-cols-2">
+              {details.fields.map(({ key, label, items }) => (
+                <div key={key}>
+                  <h3 className="text-xs font-black uppercase tracking-wider mb-2">{label}</h3>
+                  <ol className="space-y-2">
+                    {items.map(({ text, timestamp_seconds }, index) => (
+                      <li key={index} className="flex gap-2 text-sm">
+                        {key === "steps" && <span className="font-bold">{index + 1}.</span>}
+                        {typeof timestamp_seconds === "number" && Number.isFinite(timestamp_seconds) && timestamp_seconds >= 0 && (
+                          <span className="shrink-0 mt-0.5 bg-[#E0DCD4] h-fit px-1.5 text-[11px] font-bold">
+                            {formatOffset(timestamp_seconds)}
+                          </span>
+                        )}
+                        <span>{text}</span>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              ))}
+            </div>
+          </Section>
+        ) : note.status === "done" && (
+          <Section title="Structured details">
+            {canEnrich ? (
+              <button type="button" onClick={handleAddDetails} disabled={enriching || !token}
+                className="text-xs font-black uppercase border-2 border-[#1C1C1C] px-3 py-2 disabled:opacity-50">
+                {enriching ? "Extracting details…" : "Extract from saved captions and frames"}
+              </button>
+            ) : (
+              <p className="text-sm text-[#6B6560]">Not available without saved captions or usable key frames.</p>
+            )}
+          </Section>
+        )}
 
         {/* Key points */}
         {note.key_points?.length > 0 && (

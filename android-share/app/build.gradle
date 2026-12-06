@@ -1,0 +1,28 @@
+plugins {
+    id 'com.android.application' version '8.9.2'
+}
+
+def configString = { name ->
+    def value = providers.gradleProperty(name).orElse(providers.environmentVariable(name)).getOrElse('')
+    return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
+}
+
+android {
+    namespace 'dev.reelsharing.share'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'dev.reelsharing.share'
+        minSdk 23
+        targetSdk 35
+        versionCode 1
+        versionName '0.1.0'
+        buildConfigField 'String', 'SUPABASE_URL', configString('REELSHARING_SUPABASE_URL')
+        buildConfigField 'String', 'SUPABASE_KEY', configString('REELSHARING_SUPABASE_KEY')
+        buildConfigField 'String', 'API_URL', configString('REELSHARING_API_URL')
+    }
+    buildFeatures { buildConfig true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

@@ -10,10 +10,7 @@ import { Note } from "@/types";
 import NoteCard from "./NoteCard";
 import SubmitVideo from "./SubmitVideo";
 
-const CATEGORIES = [
-  "Education", "Cooking", "Fitness", "Tech/Coding", "Finance",
-  "Travel", "Entertainment", "Health", "Design", "Business", "Other",
-];
+import { CATEGORIES, CONTENT_TYPES, getContentDetails, sortNotes, type SortOrder } from "@/lib/content-details";
 
 interface Props {
   user: User;
@@ -28,6 +25,8 @@ export default function Dashboard({ user }: Props) {
   const [searchMode, setSearchMode] = useState<"text" | "semantic">("text");
   const [selectedCategory, setSelectedCategory] = useState("");
   const [showSubmit, setShowSubmit] = useState(false);
+  const [contentType, setContentType] = useState("");
+  const [sortOrder, setSortOrder] = useState<SortOrder>("default");
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -90,6 +89,13 @@ export default function Dashboard({ user }: Props) {
     setShowSubmit(false);
   }
 
+  const filteredNotes = notes.filter((note) =>
+    (!selectedCategory || note.category === selectedCategory)
+    && (!contentType || (contentType === "unstructured"
+      ? getContentDetails(note.metadata) === null
+      : getContentDetails(note.metadata)?.type === contentType)));
+  const visibleNotes = sortNotes(filteredNotes, sortOrder);
+  const hasFilters = Boolean(searchQuery || selectedCategory || contentType);
   const avatarUrl = user.user_metadata?.avatar_url;
   const name = user.user_metadata?.name || user.email;
 
@@ -161,7 +167,7 @@ export default function Dashboard({ user }: Props) {
             />
           </div>
 
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <button
               onClick={() => setSearchMode((m) => (m === "text" ? "semantic" : "text"))}
               title={searchMode === "text" ? "Switch to AI semantic search" : "Switch to text search"}
@@ -176,6 +182,7 @@ export default function Dashboard({ user }: Props) {
             </button>
 
             <select
+              aria-label="Category"
               value={selectedCategory}
               onChange={(e) => setSelectedCategory(e.target.value)}
               className="px-3 py-2 border-2 border-[#1C1C1C] bg-[#E8E4DC] text-[#1C1C1C] text-[11px] font-black uppercase tracking-wider focus:outline-none focus:border-[#E85234]"
@@ -184,6 +191,24 @@ export default function Dashboard({ user }: Props) {
               {CATEGORIES.map((c) => (
                 <option key={c} value={c}>{c}</option>
               ))}
+            </select>
+            <select aria-label="Content type" value={contentType}
+              onChange={(e) => setContentType(e.target.value)}
+              className="px-3 py-2 border-2 border-[#1C1C1C] bg-[#E8E4DC] text-[11px] font-black uppercase">
+              <option value="">All content types</option>
+              {Object.entries(CONTENT_TYPES).map(([type, label]) => (
+                <option key={type} value={type}>{label}</option>
+              ))}
+              <option value="unstructured">No structured details</option>
+            </select>
+            <select aria-label="Sort notes" value={sortOrder}
+              onChange={(e) => setSortOrder(e.target.value as SortOrder)}
+              className="px-3 py-2 border-2 border-[#1C1C1C] bg-[#E8E4DC] text-[11px] font-black uppercase">
+              <option value="default">{searchQuery && searchMode === "semantic" ? "Relevance" : "Default: newest saved"}</option>
+              <option value="newest">Newest saved</option>
+              <option value="oldest">Oldest saved</option>
+              <option value="shortest">Shortest clip</option>
+              <option value="longest">Longest clip</option>
             </select>
           </div>
         </div>
@@ -195,16 +220,16 @@ export default function Dashboard({ user }: Props) {
               <div key={i} className="border-2 border-[#1C1C1C]/20 bg-[#E8E4DC]/50 aspect-video animate-pulse" />
             ))}
           </div>
-        ) : notes.length === 0 ? (
+        ) : visibleNotes.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-24 text-center">
             <div className="w-16 h-16 border-2 border-[#1C1C1C]/20 flex items-center justify-center mb-6">
               <Brain className="h-8 w-8 text-[#C4BFB8]" />
             </div>
             <h2 className="text-sm font-black uppercase tracking-widest text-[#6B6560] mb-2">
-              {searchQuery || selectedCategory ? "No Notes Match Your Filters" : "Your Vault Is Empty"}
+              {hasFilters ? "No Notes Match Your Filters" : "Your Vault Is Empty"}
             </h2>
             <p className="text-[#8A8580] text-sm max-w-sm leading-relaxed">
-              {searchQuery || selectedCategory
+              {hasFilters
                 ? "Try different keywords or clear the filters."
                 : "Paste a video link or upload a file to create your first knowledge note."}
             </p>
@@ -220,7 +245,7 @@ export default function Dashboard({ user }: Props) {
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {notes.map((note) => (
+            {visibleNotes.map((note) => (
               <NoteCard key={note.id} note={note} />
             ))}
           </div>

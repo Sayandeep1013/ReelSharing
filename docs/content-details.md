@@ -1,0 +1,7 @@
+# Content-aware ReelSharing notes
+
+Newly processed clips get structured details alongside the existing summary where the saved caption/key-frame evidence supports them. The same Groq call extracts a recipe's ingredients, steps and cook timing; a massage demo's target areas, techniques and source cautions; or a gaming clip's game, mode/map, strategies or settings. Tutorial and general details are supported too. Missing fields remain absent. Video position badges indicate a caption/key-frame position, not recipe timing, upload date or clip duration.
+
+The Vault filters by category and content type, searches detailed text, and sorts by save date or clip length. Unknown lengths sort last; YouTube's current metadata fetch does not expose a duration, so no video length is guessed from captions. Existing notes stay readable and do not change until their owner chooses **Extract from saved captions and frames**. This option does not download media, change the category, rewrite the summary or replace tags. No SQL migration is needed.
+
+Smoke test with owned/public clips you have permission to process: save one recipe, self-massage demo and gaming clip; confirm the right detail fields, fields omitted when absent, category filters, sort orders and distinct times. Enrich one previously processed note, verify original fields remain, then refresh. A quiet clip with no saved evidence should retain the normal note view without made-up details.

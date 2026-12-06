@@ -1,0 +1,208 @@
+package dev.reelsharing.share;
+
+import android.content.Context;
+import android.net.Uri;
+import android.util.Base64;
+
+import org.json.JSONObject;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import javax.net.ssl.HttpsURLConnection;
+
+final class ReelClient {
+    static final String REDIRECT = "dev.reelsharing.share://auth/callback";
+    private static final String SESSION = "session";
+    private static final String PKCE = "pkce";
+    private static final String AUTH = base(BuildConfig.SUPABASE_URL) + "/auth/v1";
+    private static final String API = base(BuildConfig.API_URL);
+    private static final long TEN_MINUTES_MS = 10 * 60 * 1000;
+    private final SecureStore store;
+
+    ReelClient(Context context) {
+        store = new SecureStore(context);
+    }
+
+    static boolean configured() {
+        return secureBase(BuildConfig.SUPABASE_URL) && secureBase(API)
+                && !BuildConfig.SUPABASE_KEY.trim().isEmpty();
+    }
+
+    boolean hasSession() {
+        return store.read(SESSION) != null;
+    }
+
+    Uri newLogin() throws Exception {
+        byte[] bytes = new byte[32];
+        new SecureRandom().nextBytes(bytes);
+        String verifier = b64(bytes);
+        String challenge = b64(MessageDigest.getInstance("SHA-256")
+                .digest(verifier.getBytes(StandardCharsets.US_ASCII)));
+        store.write(PKCE, new JSONObject().put("v", verifier)
+                .put("until", System.currentTimeMillis() + TEN_MINUTES_MS).toString());
+        return Uri.parse(AUTH + "/authorize").buildUpon()
+                .appendQueryParameter("provider", "google")
+                .appendQueryParameter("redirect_to", REDIRECT)
+                .appendQueryParameter("code_challenge", challenge)
+                .appendQueryParameter("code_challenge_method", "s256")
+                .build();
+    }
+
+    void completeLogin(Uri uri) throws Exception {
+        if (uri == null || !"dev.reelsharing.share".equals(uri.getScheme())
+                || !"auth".equals(uri.getEncodedAuthority()) || !"/callback".equals(uri.getPath())) {
+            throw new IOException("Invalid sign-in callback.");
+        }
+        String code = uri.getQueryParameter("code");
+        String pending = store.read(PKCE);
+        if (pending == null || code == null || code.isEmpty() || code.length() > 1024) {
+            throw new IOException("No matching sign-in. Please try again.");
+        }
+        JSONObject flow = new JSONObject(pending);
+        if (flow.getLong("until") < System.currentTimeMillis()) {
+            store.remove(PKCE);
+            throw new IOException("Sign-in expired. Please try again.");
+        }
+        JSONObject session = token("pkce", new JSONObject().put("auth_code", code)
+                .put("code_verifier", flow.getString("v")));
+        saveSession(session);
+        store.remove(PKCE);
+    }
+
+    synchronized void signOut() {
+        store.remove(SESSION);
+        store.remove(PKCE);
+    }
+
+    synchronized void queue(String url) throws Exception {
+        JSONObject session = session();
+        if (session.optLong("expires_at") <= System.currentTimeMillis() / 1000 + 30) {
+            session = refresh(session);
+        }
+        String request = Uri.parse(API + "/process/url").buildUpon()
+                .appendQueryParameter("url", url).toString();
+        Response result = post(request, null, session.getString("access_token"), false);
+        if (result.status == 401) {
+            // A rejected auth request did not queue a note. Refresh once; never
+            // repeat a submission with an unknown server outcome.
+            session = refresh(session);
+            result = post(request, null, session.getString("access_token"), false);
+        }
+        if (result.status == 401) {
+            signOut();
+            throw new SignInRequired();
+        }
+        if (result.status >= 500) {
+            throw new IOException("Server unavailable. Check the vault before sharing again.");
+        }
+        if (result.status < 200 || result.status >= 300) {
+            throw new IOException("Server rejected this link (HTTP " + result.status + ").");
+        }
+        JSONObject queued = new JSONObject(result.body);
+        if (queued.optString("note_id").isEmpty()) {
+            throw new IOException("No queue receipt. Check the vault before sharing again.");
+        }
+    }
+
+    private JSONObject session() throws Exception {
+        String saved = store.read(SESSION);
+        if (saved == null) throw new SignInRequired();
+        return new JSONObject(saved);
+    }
+
+    private JSONObject refresh(JSONObject session) throws Exception {
+        try {
+            JSONObject next = token("refresh_token",
+                    new JSONObject().put("refresh_token", session.getString("refresh_token")));
+            saveSession(next);
+            return next;
+        } catch (AuthRejected e) {
+            signOut();
+            throw new SignInRequired();
+        }
+    }
+
+    private void saveSession(JSONObject token) throws Exception {
+        String access = token.getString("access_token");
+        String refresh = token.getString("refresh_token");
+        long expires = token.optLong("expires_at", 0);
+        if (expires == 0) expires = System.currentTimeMillis() / 1000 + token.getLong("expires_in");
+        store.write(SESSION, new JSONObject().put("access_token", access)
+                .put("refresh_token", refresh).put("expires_at", expires).toString());
+    }
+
+    private JSONObject token(String grant, JSONObject payload) throws Exception {
+        Response res = post(AUTH + "/token?grant_type=" + grant, payload, null, true);
+        if (res.status == 400 || res.status == 401 || res.status == 403) throw new AuthRejected();
+        if (res.status < 200 || res.status >= 300) {
+            throw new IOException("Sign-in service unavailable (HTTP " + res.status + ").");
+        }
+        return new JSONObject(res.body);
+    }
+
+    private static Response post(String address, JSONObject payload, String bearer, boolean auth)
+            throws IOException {
+        HttpsURLConnection conn = (HttpsURLConnection) new URL(address).openConnection();
+        try {
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(15_000);
+            conn.setReadTimeout(60_000);
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Accept", "application/json");
+            if (auth) conn.setRequestProperty("apikey", BuildConfig.SUPABASE_KEY);
+            if (bearer != null) conn.setRequestProperty("Authorization", "Bearer " + bearer);
+            if (payload != null) {
+                byte[] data = payload.toString().getBytes(StandardCharsets.UTF_8);
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setDoOutput(true);
+                conn.setFixedLengthStreamingMode(data.length);
+                try (OutputStream os = conn.getOutputStream()) { os.write(data); }
+            }
+            int status = conn.getResponseCode();
+            String body = "";
+            if (status >= 200 && status < 300) {
+                try (InputStream in = conn.getInputStream()) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buffer = new byte[4096];
+                    for (int n; (n = in.read(buffer)) != -1; ) {
+                        if (out.size() + n > 65536) throw new IOException("Response too large");
+                        out.write(buffer, 0, n);
+                    }
+                    body = new String(out.toByteArray(), StandardCharsets.UTF_8);
+                }
+            }
+            return new Response(status, body);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static boolean secureBase(String value) {
+        try {
+            URL parsed = new URL(value);
+            return "https".equals(parsed.getProtocol()) && !parsed.getHost().isEmpty()
+                    && parsed.getUserInfo() == null && parsed.getQuery() == null && parsed.getRef() == null;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String base(String value) { return value.trim().replaceAll("/+$", ""); }
+
+    private static String b64(byte[] data) {
+        return Base64.encodeToString(data, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+    }
+
+    private static final class Response {
+        final int status;
+        final String body;
+        Response(int status, String body) { this.status = status; this.body = body; }
+    }
+    private static final class AuthRejected extends IOException {}
+    static final class SignInRequired extends IOException {}
+}

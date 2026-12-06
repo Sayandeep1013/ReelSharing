@@ -11,6 +11,7 @@ import shutil
 
 from database import supabase
 from config import settings
+from services.content_details import DETAILS_KEY, media_duration
 from services import downloader, extractor, transcriber, vision, embedder, summarizer, researcher, youtube
 
 logger = logging.getLogger(__name__)
@@ -299,10 +300,15 @@ async def run_pipeline(note_id: str, url: str = None, local_video_path: str = No
 
         # ── 9. Persist everything ─────────────────────────────────────────
         await _save_tags_to_db(note_id, structured.get("suggested_tags", []))
+        content_details = structured.get("content_details")
+        if content_details:
+            metadata = {**metadata, DETAILS_KEY: content_details}
         _update_note(
             note_id,
             status="done",
             status_message="Ready",
+            metadata=metadata,
+            duration_seconds=media_duration(metadata),
             title=structured.get("title", metadata.get("title", ""))[:255],
             category=structured.get("category", "Other"),
             summary=structured.get("summary", ""),

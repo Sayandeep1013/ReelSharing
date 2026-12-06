@@ -30,12 +30,33 @@ jobs:
         run: |
           test -f "$ANDROID_HOME/platforms/android-35/android.jar"
           test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2"
-      - name: Test share links and OAuth callbacks
+      - name: Test share links, OAuth callbacks and update policy
         run: |
           classes="$(mktemp -d)"
           src=app/src/main/java/dev/reelsharing/share
-          javac -d "$classes" "$src/ShareLinks.java" "$src/AuthReturn.java" tests/ShareLinksTest.java tests/AuthReturnTest.java
+          javac -d "$classes" "$src/ShareLinks.java" "$src/AuthReturn.java" "$src/ReleasePolicy.java" tests/ShareLinksTest.java tests/AuthReturnTest.java tests/ReleasePolicyTest.java
           java -cp "$classes" dev.reelsharing.share.ShareLinksTest
           java -cp "$classes" dev.reelsharing.share.AuthReturnTest
+          java -cp "$classes" dev.reelsharing.share.ReleasePolicyTest
       - name: Build and lint the Android app
-        run: gradle --no-daemon :app:assembleDebug :app:lintDebug
+        run: gradle --no-daemon :app:assembleDebug :app:lintDebug :app:assembleRelease :app:lintRelease :app:testReleaseUnitTest
+
+      - name: Verify release signing with a disposable CI key
+        run: |
+          set -euo pipefail
+          fixture="$(mktemp -d)"
+          trap 'rm -rf -- "$fixture" dist' EXIT
+          export ANDROID_KEYSTORE_PASSWORD=fixture-password ANDROID_KEY_PASSWORD=fixture-password ANDROID_KEY_ALIAS=fixture
+          keytool -genkeypair -storetype PKCS12 -keystore "$fixture/fixture.p12" \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" \
+            -alias "$ANDROID_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=CI Test Only'
+          export ANDROID_KEYSTORE_BASE64="$(base64 -w0 "$fixture/fixture.p12")"
+          keytool -exportcert -keystore "$fixture/fixture.p12" -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -alias "$ANDROID_KEY_ALIAS" > "$fixture/cert.der"
+          export ANDROID_SIGNER_SHA256="$(sha256sum "$fixture/cert.der" | cut -d ' ' -f1)"
+          bash scripts/sign-release-apk.sh
+          rm -f dist/ReelSharing-android.apk
+          if ANDROID_SIGNER_SHA256="$(printf '%064d' 0)" bash scripts/sign-release-apk.sh; then
+            echo "Signer mismatch unexpectedly accepted" >&2
+            exit 1
+          fi

@@ -92,7 +92,10 @@ public final class MainActivity extends Activity {
         }
         sharedLink = null;
         if (waitingForLogin && !client.hasSession()) showWaiting();
-        else showAccount();
+        else {
+            showAccount();
+            if (Intent.ACTION_MAIN.equals(intent.getAction())) checkForQuietUpdate();
+        }
     }
 
     private void resumeAuthenticatedShare() {
@@ -153,7 +156,9 @@ public final class MainActivity extends Activity {
                         ? "Ready. Share a link from another app and choose ReelSharing."
                         : "Sign in once, then share video links to ReelSharing from other apps.")
                 .setNegativeButton("Close", (d, w) -> finish());
+        String updateLabel = UpdateNotice.available(this) ? "Update available" : "Check for updates";
         if (client.hasSession()) {
+            pane.setPositiveButton(updateLabel, (d, w) -> openUpdates());
             pane.setNeutralButton("Sign out on this device", (d, w) -> {
                 progress("Signing out…");
                 ReelClient.IO.execute(() -> {
@@ -163,8 +168,30 @@ public final class MainActivity extends Activity {
             });
         } else {
             pane.setPositiveButton("Sign in with Google", (d, w) -> startLogin());
+            pane.setNeutralButton(updateLabel, (d, w) -> openUpdates());
         }
         display(pane);
+    }
+
+    private void checkForQuietUpdate() {
+        final AlertDialog account = dialog;
+        final int button = client.hasSession() ? AlertDialog.BUTTON_POSITIVE : AlertDialog.BUTTON_NEUTRAL;
+        UpdateNotice.maybeCheck(getApplicationContext(), () -> ui(() -> {
+            if (dialog == account && account.isShowing() && account.getButton(button) != null) {
+                account.getButton(button).setText(UpdateNotice.available(this)
+                        ? "Update available" : "Check for updates");
+            }
+        }));
+    }
+
+    private void openUpdates() {
+        startActivityForResult(new Intent(this, UpdateActivity.class), 702);
+    }
+
+    @Override @SuppressWarnings("deprecation")
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == 702 && !isFinishing()) showAccount();
     }
 
     private void startLogin() {

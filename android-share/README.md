@@ -37,3 +37,18 @@ adb shell am start -a android.intent.action.SEND -t text/plain \
   --es android.intent.extra.TEXT 'https://youtu.be/EXAMPLE' \
   -n dev.reelsharing.share/.MainActivity
 ```
+
+
+## Signed updates
+
+For direct sideload distribution, the release-signed Android build can check for stable ReelSharing updates without opening a browser. Open the app and tap **Check for updates**. If a newer signed release is available, tap **Download and install**; you may first need to allow installations from ReelSharing in Android settings. Approve the install in Android's system prompt. The app checks the APK package, increasing version, SHA-256 and signing certificate before asking Android to install it.
+
+Opening the main app checks quietly for a newer stable release at most daily. A fresh result changes the account button to **Update available**. It does not interrupt shares, open a prompt, download, or install anything until you choose the button.
+
+The previous debug APK uses a different signing key, so Android will not install the first release build over it. To move over, uninstall the debug app and install the first release APK manually. That clears local app sign-in; the server-side vault is unaffected. Later versions signed with the same release certificate install over the release app.
+
+Maintainers: the [owner setup helper](../tools/setup-reelsharing-signing.py) can provision the GitHub environment. Configure the environment **android-release** and keep an offline backup of the application signing key. Use environment secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. Pin the certificate SHA-256 in environment variable `ANDROID_SIGNER_SHA256`. Set environment variables `REELSHARING_SUPABASE_URL`, `REELSHARING_SUPABASE_KEY` (publishable/legacy anon only), and `REELSHARING_API_URL` to the ReelSharing production settings. Restrict that environment and the `android-v*` tag namespace to maintainers; use required approvals where available. Losing or replacing the key prevents in-place updates.
+
+Increment both Android version fields on main, then create the matching tag only when you intend to publish. For example, the tag `android-v0.2.0-3` means versionName 0.2.0 and versionCode 3. The tag workflow verifies it points to trusted main history, builds and checks the APK, verifies the signer, then creates the public non-prerelease GitHub release with `ReelSharing-android.apk`. Drafts, prereleases, non-Android tags and releases lacking GitHub's SHA-256 digest are not installed by the app. Never reuse a version code or replace an already published APK.
+
+Smoke test after the first signed release with two real release builds: install the older one, use **Check for updates**, grant OS permission if requested, and approve the newer install. Check that the account survives and that cancelled or mismatched installations leave the older app untouched. The app never silently installs an update.

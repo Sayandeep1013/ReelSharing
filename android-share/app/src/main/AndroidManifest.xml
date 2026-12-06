@@ -1,5 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application android:allowBackup="false" android:label="ReelSharing"
         android:icon="@drawable/ic_share" android:usesCleartextTraffic="false">
         <activity android:name=".MainActivity" android:exported="true"
@@ -28,5 +29,11 @@
                 <data android:scheme="dev.reelsharing.share" android:host="auth" android:path="/callback" />
             </intent-filter>
         </activity>
+        <activity android:name=".UpdateActivity" android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.Dialog.NoActionBar"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".InstallStatusActivity" android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.Dialog.NoActionBar"
+            android:launchMode="singleTop" />
     </application>
 </manifest>

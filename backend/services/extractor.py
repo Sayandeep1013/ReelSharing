@@ -131,3 +131,18 @@ async def extract_audio(video_path: str, output_dir: str) -> str:
 async def extract_frames(video_path: str, output_dir: str, max_frames: int = 10) -> list[dict]:
     loop = asyncio.get_event_loop()
     return await loop.run_in_executor(_executor, _extract_frames_sync, video_path, output_dir, max_frames)
+
+
+def _video_duration_sync(path: str) -> float | None:
+    cap = cv2.VideoCapture(path)
+    try:
+        if not cap.isOpened():
+            return None
+        frames, fps = cap.get(cv2.CAP_PROP_FRAME_COUNT), cap.get(cv2.CAP_PROP_FPS)
+        return frames / fps if frames > 0 and fps > 0 else None
+    finally:
+        cap.release()
+
+
+async def video_duration(path: str) -> float | None:
+    return await asyncio.get_running_loop().run_in_executor(_executor, _video_duration_sync, path)

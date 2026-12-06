@@ -93,3 +93,8 @@ export async function semanticSearch(token: string, query: string) {
   const q = new URLSearchParams({ q: query });
   return authFetch(`/notes/search/semantic?${q}`, token);
 }
+
+
+export async function addContentDetails(token: string, noteId: string) {
+  return authFetch(`/notes/${noteId}/content-details`, token, { method: "POST" });
+}

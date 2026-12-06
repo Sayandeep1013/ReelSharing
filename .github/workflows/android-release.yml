@@ -1,0 +1,105 @@
+name: Sign and publish Android release
+
+on:
+  push:
+    tags: ['android-v*']
+
+permissions: {}
+
+jobs:
+  sign:
+    if: github.repository == 'Sayandeep1013/ReelSharing'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: android-release
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: android-share
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release tag matches trusted Android source
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          python - <<'PY'
+          import os, pathlib, re
+          version = os.environ["GITHUB_REF_NAME"]
+          part = r"(?:0|[1-9][0-9]{0,3})"
+          match = re.fullmatch(rf"android-v({part}\.{part}\.{part})-([1-9][0-9]{{0,9}})", version)
+          assert match and int(match[2]) <= 2_100_000_000, "Invalid Android release tag"
+          gradle = pathlib.Path("app/build.gradle").read_text()
+          assert re.search(rf"(?m)^\s*versionCode\s+{int(match[2])}\s*$", gradle), "Tag and Gradle versionCode differ"
+          assert re.search(rf"(?m)^\s*versionName\s+'{re.escape(match[1])}'\s*$", gradle), "Tag and Gradle versionName differ"
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Build unsigned app and run Android checks
+        env:
+          REELSHARING_SUPABASE_URL: ${{ vars.REELSHARING_SUPABASE_URL }}
+          REELSHARING_SUPABASE_KEY: ${{ vars.REELSHARING_SUPABASE_KEY }}
+          REELSHARING_API_URL: ${{ vars.REELSHARING_API_URL }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, base64, json, re
+          assert os.environ["REELSHARING_SUPABASE_URL"] == "https://rakdgyqkptufazzuefwc.supabase.co", "Unexpected Supabase project"
+          assert os.environ["REELSHARING_API_URL"] == "https://reelsharing-backend.onrender.com", "Unexpected ReelSharing API"
+          key = os.environ["REELSHARING_SUPABASE_KEY"]
+          if not re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]{20,}", key):
+              pieces = key.split(".")
+              assert len(pieces) == 3, "Expected a public Supabase key"
+              payload = pieces[1] + "=" * (-len(pieces[1]) % 4)
+              claims = json.loads(base64.urlsafe_b64decode(payload))
+              assert claims.get("role") == "anon" and claims.get("ref") == "rakdgyqkptufazzuefwc", "Expected only this project's anon key"
+          PY
+          classes="$(mktemp -d)"
+          src=app/src/main/java/dev/reelsharing/share
+          javac -d "$classes" "$src/ShareLinks.java" "$src/AuthReturn.java" "$src/ReleasePolicy.java" tests/*.java
+          for test in ShareLinksTest AuthReturnTest ReleasePolicyTest; do
+            java -cp "$classes" "dev.reelsharing.share.$test"
+          done
+          gradle --no-daemon :app:assembleRelease :app:lintRelease :app:testReleaseUnitTest
+      - name: Sign and verify against the configured release certificate
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNER_SHA256: ${{ vars.ANDROID_SIGNER_SHA256 }}
+        run: bash scripts/sign-release-apk.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-android-apk
+          path: android-share/dist/ReelSharing-android.apk
+          if-no-files-found: error
+
+  publish:
+    needs: sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: signed-android-apk
+          path: dist
+      - name: Publish the stable Android APK to this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "Sayandeep1013/ReelSharing"
+          gh release create "$GITHUB_REF_NAME" dist/ReelSharing-android.apk \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "ReelSharing Android ${GITHUB_REF_NAME#android-v}" \
+            --notes "Signed stable Android APK. Existing release-signed installs can update through ReelSharing."

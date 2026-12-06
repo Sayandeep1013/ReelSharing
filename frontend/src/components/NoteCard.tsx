@@ -4,6 +4,8 @@ import Link from "next/link";
 import { formatDistanceToNow } from "date-fns";
 import { Note } from "@/types";
 import JobStatusBadge from "./JobStatusBadge";
+import NoteCover from "./NoteCover";
+import { CONTENT_TYPES, clipDuration, formatOffset, getContentDetails } from "@/lib/content-details";
 import { Globe, Upload, Film, Clock, Video } from "lucide-react";
 
 const PLATFORM_ICONS: Record<string, React.ReactNode> = {
@@ -18,6 +20,8 @@ interface Props {
 }
 
 export default function NoteCard({ note }: Props) {
+  const duration = clipDuration(note);
+  const details = getContentDetails(note.metadata);
   const tags = (note.note_tags ?? []).slice(0, 3);
   const platformIcon = PLATFORM_ICONS[note.platform] ?? <Globe className="h-3.5 w-3.5 text-[#6B6560]" />;
   const isProcessing = note.status !== "done" && note.status !== "failed";
@@ -27,17 +31,7 @@ export default function NoteCard({ note }: Props) {
       <div className="group flex flex-col bg-[#E8E4DC] border-2 border-[#1C1C1C] hover:shadow-[5px_5px_0px_#1C1C1C] hover:-translate-x-[2px] hover:-translate-y-[2px] transition-all">
         {/* Thumbnail */}
         <div className="relative aspect-video bg-[#D8D3CA] border-b-2 border-[#1C1C1C] overflow-hidden">
-          {note.thumbnail_url ? (
-            <img
-              src={note.thumbnail_url}
-              alt={note.title}
-              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-            />
-          ) : (
-            <div className="flex items-center justify-center h-full text-[#C4BFB8]">
-              <Film className="h-10 w-10" />
-            </div>
-          )}
+          <NoteCover note={note} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
 
           {isProcessing && (
             <div className="absolute inset-0 bg-[#F0EDE6]/85 flex items-center justify-center">
@@ -45,10 +39,10 @@ export default function NoteCard({ note }: Props) {
             </div>
           )}
 
-          {note.duration_seconds && (
+          {duration !== null && (
             <div className="absolute bottom-2 right-2 flex items-center gap-1 px-1.5 py-0.5 bg-[#1C1C1C] text-[#F0EDE6] text-[10px] font-black">
               <Clock className="h-2.5 w-2.5" />
-              {Math.floor(note.duration_seconds / 60)}:{String(note.duration_seconds % 60).padStart(2, "0")}
+              {formatOffset(duration)}
             </div>
           )}
         </div>
@@ -76,6 +70,11 @@ export default function NoteCard({ note }: Props) {
                     {note.category}
                   </span>
                 )}
+                {details && (
+                  <span className="px-2 py-0.5 text-[10px] font-bold border border-[#1C1C1C]">
+                    {CONTENT_TYPES[details.type]}
+                  </span>
+                )}
                 {tags.map(({ tag }) => (
                   <span key={tag} className="px-2 py-0.5 text-[10px] font-bold border border-[#1C1C1C]/40 text-[#6B6560]">
                     {tag}
@@ -88,7 +87,7 @@ export default function NoteCard({ note }: Props) {
           </div>
 
           <div className="text-[10px] font-bold uppercase tracking-wider text-[#8A8580] mt-1">
-            {formatDistanceToNow(new Date(note.created_at), { addSuffix: true })}
+            Saved {formatDistanceToNow(new Date(note.created_at), { addSuffix: true })}
           </div>
         </div>
       </div>

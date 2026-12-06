@@ -7,6 +7,8 @@ from typing import Optional
 
 from database import supabase
 from services.embedder import get_query_embedding
+from services import summarizer
+from services.content_details import DETAILS_KEY, media_duration
 
 router = APIRouter(prefix="/notes", tags=["notes"])
 
@@ -21,6 +23,21 @@ def _get_user_id(authorization: str) -> str:
         return user.user.id
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
+
+
+def _details_match(note: dict, query: str) -> bool:
+    metadata = note.get("metadata") or {}
+    details = metadata.get(DETAILS_KEY) if isinstance(metadata, dict) else None
+    if not isinstance(details, dict):
+        return False
+    fields = details.get("fields")
+    if not isinstance(fields, dict):
+        return False
+    return any(
+        query in str(item.get("text") or "").lower()
+        for items in fields.values() if isinstance(items, list)
+        for item in items if isinstance(item, dict)
+    )
 
 
 @router.get("/")
@@ -58,6 +75,8 @@ async def list_notes(
             if sl in (n.get("title") or "").lower()
             or sl in (n.get("summary") or "").lower()
             or sl in (n.get("category") or "").lower()
+            or any(sl in tag.get("tag", "").lower() for tag in (n.get("note_tags") or []))
+            or _details_match(n, sl)
         ]
 
     return {"notes": notes}
@@ -93,12 +112,15 @@ async def semantic_search(
     note_ids = list({row["note_id"] for row in result.data})
     notes_result = (
         supabase.table("notes")
-        .select("id, title, category, summary, status, thumbnail_url, created_at, note_tags(tag)")
+        .select("id, title, category, summary, status, platform, status_message, thumbnail_url, duration_seconds, metadata, created_at, note_tags(tag), note_frames(frame_index, timestamp_seconds, public_url)")
+        .eq("user_id", user_id)
         .in_("id", note_ids)
         .execute()
     )
 
-    return {"notes": notes_result.data or [], "chunks": result.data}
+    by_id = {row["id"]: row for row in notes_result.data or []}
+    ranked = dict.fromkeys(row["note_id"] for row in result.data)
+    return {"notes": [by_id[nid] for nid in ranked if nid in by_id], "chunks": result.data}
 
 
 @router.get("/{note_id}")
@@ -118,6 +140,45 @@ async def get_note(note_id: str, authorization: str = Header(...)):
         raise HTTPException(status_code=404, detail="Note not found")
 
     return result.data
+
+
+@router.post("/{note_id}/content-details")
+async def add_content_details(note_id: str, authorization: str = Header(...)):
+    """Enrich one owned note from saved evidence without overwriting its category."""
+    user_id = _get_user_id(authorization)
+    result = (
+        supabase.table("notes")
+        .select("title, platform, duration_seconds, metadata, transcript, status, note_frames(timestamp_seconds, description, ocr_text)")
+        .eq("id", note_id)
+        .eq("user_id", user_id)
+        .limit(1)
+        .execute()
+    )
+    if not result.data:
+        raise HTTPException(status_code=404, detail="Note not found")
+    note = result.data[0]
+    if note["status"] != "done":
+        raise HTTPException(status_code=409, detail="Wait until this note finishes processing")
+    metadata = note["metadata"] if isinstance(note.get("metadata"), dict) else {}
+    if metadata.get(DETAILS_KEY):
+        return {"metadata": metadata, "duration_seconds": note["duration_seconds"]}
+
+    transcript, frames = note.get("transcript") or [], note.get("note_frames") or []
+    if not transcript and not frames:
+        raise HTTPException(status_code=422, detail="No saved captions or key frames to use for structured details")
+    source = {
+        **metadata,
+        "title": metadata.get("title") or note["title"],
+        "platform": note["platform"],
+        "duration": note["duration_seconds"] or media_duration(metadata),
+    }
+    result = await summarizer.generate_structured_note(source, transcript, frames)
+    details = result.get("content_details")
+    if not details:
+        return {"metadata": metadata, "duration_seconds": source["duration"]}
+    updated = {"metadata": {**metadata, DETAILS_KEY: details}, "duration_seconds": source["duration"]}
+    supabase.table("notes").update(updated).eq("id", note_id).eq("user_id", user_id).execute()
+    return updated
 
 
 @router.delete("/{note_id}")

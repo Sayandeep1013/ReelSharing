@@ -12,6 +12,7 @@ import shutil
 from database import supabase
 from config import settings
 from services.content_details import DETAILS_KEY, media_duration
+from services.note_cover import choose_note_cover
 from services import downloader, extractor, transcriber, vision, embedder, summarizer, researcher, youtube
 
 logger = logging.getLogger(__name__)
@@ -309,6 +310,7 @@ async def run_pipeline(note_id: str, url: str = None, local_video_path: str = No
             status_message="Ready",
             metadata=metadata,
             duration_seconds=media_duration(metadata),
+            thumbnail_url=choose_note_cover(metadata.get("thumbnail"), uploaded_frames),
             title=structured.get("title", metadata.get("title", ""))[:255],
             category=structured.get("category", "Other"),
             summary=structured.get("summary", ""),

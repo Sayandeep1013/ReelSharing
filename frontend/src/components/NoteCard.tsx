@@ -4,6 +4,7 @@ import Link from "next/link";
 import { formatDistanceToNow } from "date-fns";
 import { Note } from "@/types";
 import JobStatusBadge from "./JobStatusBadge";
+import NoteCover from "./NoteCover";
 import { CONTENT_TYPES, clipDuration, formatOffset, getContentDetails } from "@/lib/content-details";
 import { Globe, Upload, Film, Clock, Video } from "lucide-react";
 
@@ -30,17 +31,7 @@ export default function NoteCard({ note }: Props) {
       <div className="group flex flex-col bg-[#E8E4DC] border-2 border-[#1C1C1C] hover:shadow-[5px_5px_0px_#1C1C1C] hover:-translate-x-[2px] hover:-translate-y-[2px] transition-all">
         {/* Thumbnail */}
         <div className="relative aspect-video bg-[#D8D3CA] border-b-2 border-[#1C1C1C] overflow-hidden">
-          {note.thumbnail_url ? (
-            <img
-              src={note.thumbnail_url}
-              alt={note.title}
-              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-            />
-          ) : (
-            <div className="flex items-center justify-center h-full text-[#C4BFB8]">
-              <Film className="h-10 w-10" />
-            </div>
-          )}
+          <NoteCover note={note} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
 
           {isProcessing && (
             <div className="absolute inset-0 bg-[#F0EDE6]/85 flex items-center justify-center">

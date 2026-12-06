@@ -112,7 +112,7 @@ async def semantic_search(
     note_ids = list({row["note_id"] for row in result.data})
     notes_result = (
         supabase.table("notes")
-        .select("id, title, category, summary, status, platform, status_message, thumbnail_url, duration_seconds, metadata, created_at, note_tags(tag)")
+        .select("id, title, category, summary, status, platform, status_message, thumbnail_url, duration_seconds, metadata, created_at, note_tags(tag), note_frames(frame_index, timestamp_seconds, public_url)")
         .eq("user_id", user_id)
         .in_("id", note_ids)
         .execute()

@@ -9,6 +9,8 @@ import { createClient } from "@/lib/supabase/client";
 import { fetchNote, deleteNote, updateCategory, addContentDetails } from "@/lib/api";
 import { Note } from "@/types";
 import JobStatusBadge from "./JobStatusBadge";
+import NoteCover, { coverCandidates } from "./NoteCover";
+import { processingFailure } from "@/lib/processing-failure";
 import TagEditor from "./TagEditor";
 import TranscriptViewer from "./TranscriptViewer";
 import KeyFrameGallery from "./KeyFrameGallery";
@@ -157,7 +159,9 @@ export default function NoteDetailPage({ noteId, user }: Props) {
   const published = sourceDate(note.metadata);
   const canEnrich = Boolean(note.transcript?.length || note.note_frames?.some((frame) => frame.description?.trim() || frame.ocr_text?.trim()));
   const tags = note.note_tags ?? [];
-  const frames = (note.note_frames ?? []).sort((a, b) => a.timestamp_seconds - b.timestamp_seconds);
+  const hasCover = coverCandidates(note).length > 0;
+  const failure = note.status === "failed" ? processingFailure(note.platform, note.error_message) : null;
+  const frames = [...(note.note_frames ?? [])].sort((a, b) => a.timestamp_seconds - b.timestamp_seconds);
 
   return (
     <div
@@ -253,15 +257,22 @@ export default function NoteDetailPage({ noteId, user }: Props) {
           {published && <span>Source published: <time dateTime={published}>{published}</time></span>}
         </div>
 
+        {failure && (
+          <div className="p-4 border-2 border-red-600 bg-red-50 text-red-700 text-sm space-y-1">
+            <p><strong className="font-black uppercase tracking-wider">Processing failed: </strong>{failure.reason}</p>
+            <p>{failure.nextStep}</p>
+          </div>
+        )}
+
         {/* Thumbnail + summary */}
         <div className="grid md:grid-cols-3 gap-4">
-          {note.thumbnail_url && (
+          {hasCover && (
             <div className="md:col-span-1 border-2 border-[#1C1C1C] overflow-hidden aspect-video">
-              <img src={note.thumbnail_url} alt={note.title} className="w-full h-full object-cover" />
+              <NoteCover note={note} className="w-full h-full object-cover" />
             </div>
           )}
           {note.summary && (
-            <div className={`${note.thumbnail_url ? "md:col-span-2" : "md:col-span-3"} border-2 border-[#1C1C1C] bg-[#E8E4DC] p-5`}>
+            <div className={`${hasCover ? "md:col-span-2" : "md:col-span-3"} border-2 border-[#1C1C1C] bg-[#E8E4DC] p-5`}>
               <p className="text-[10px] font-black uppercase tracking-widest text-[#E85234] mb-2">Summary</p>
               <p className="text-[#1C1C1C] leading-relaxed text-sm">{note.summary}</p>
             </div>
@@ -406,14 +417,6 @@ export default function NoteDetailPage({ noteId, user }: Props) {
               ))}
             </ol>
           </Section>
-        )}
-
-        {/* Error */}
-        {note.status === "failed" && note.error_message && (
-          <div className="p-4 border-2 border-red-600 bg-red-50 text-red-700 text-sm">
-            <strong className="font-black uppercase tracking-wider">Processing Error: </strong>
-            {note.error_message}
-          </div>
         )}
       </main>
     </div>

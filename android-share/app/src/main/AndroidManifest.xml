@@ -3,14 +3,25 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <application android:allowBackup="false" android:label="ReelSharing"
         android:icon="@drawable/ic_share" android:usesCleartextTraffic="false">
+        <!-- The full app. Keeps the MainActivity name so existing home-screen icons still work. -->
         <activity android:name=".MainActivity" android:exported="true"
-            android:theme="@style/Theme.ReelSharing.Overlay"
+            android:theme="@style/Theme.ReelSharing.App"
             android:configChanges="orientation|screenSize|keyboardHidden"
-            android:excludeFromRecents="true" android:launchMode="singleTop">
+            android:windowSoftInputMode="adjustResize" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+        <activity android:name=".NoteActivity" android:exported="false"
+            android:theme="@style/Theme.ReelSharing.App"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize" />
+        <!-- The quick share popup (Instagram/YouTube → Share → ReelSharing). -->
+        <activity android:name=".ShareActivity" android:exported="true"
+            android:theme="@style/Theme.ReelSharing.Overlay"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:excludeFromRecents="true" android:launchMode="singleTop">
             <intent-filter android:label="Save to ReelSharing" android:icon="@drawable/ic_share">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />

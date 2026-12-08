@@ -1,9 +1,12 @@
 # ReelSharing for Android: Save from Share
 
-> **0.3.0:** new vibrant, minimal look (bottom sheets over the app you're in). Opening the
-> app from the launcher shows your memory: what's new since your last visit and your open
-> to-dos, which you can tick off right there. It wakes the server while you read the share
-> sheet, so Save is quick even after the backend has been asleep.
+> **0.4.0:** a real app behind the launcher icon, in the "Darkroom" look (near-black,
+> warm off-white, one safety-orange accent). It shows what's new since your last visit,
+> reminders that are due, your open to-dos, and every save with filters (Active / New /
+> Done / All). Tap a save for its summary, key points and to-dos (tick, untick, add),
+> then open the original, mark it done or archive it. Sharing from other apps is still a
+> quick popup (`ShareActivity`). The launcher entry keeps the `MainActivity` name so
+> existing home-screen icons keep working.
 
 This optional companion app adds **Save to ReelSharing** to Android's system Share menu. It uses the existing ReelSharing account, vault, and FastAPI processing endpoint. It does not run an Instagram bot or receive Instagram DMs.
 

@@ -47,19 +47,30 @@ def _details_match(note: dict, query: str) -> bool:
     )
 
 
+_COMPACT_COLUMNS = (
+    "id, title, platform, original_url, thumbnail_url, duration_seconds, status, status_message, "
+    "error_message, category, summary, intent, next_actions, user_state, open_count, remind_at, "
+    "evidence, created_at, note_tags(tag, source), note_frames(frame_index, public_url)"
+)
+
+
 @router.get("/")
 async def list_notes(
     authorization: str = Header(...),
     search: Optional[str] = None,
     category: Optional[str] = None,
     tag: Optional[str] = None,
+    compact: bool = False,
 ):
     user_id = _get_user_id(authorization)
     sweep_stale_jobs(user_id)
 
+    # compact=true: just what a list row needs (the phone app), no transcripts or details.
+    columns = _COMPACT_COLUMNS if compact else (
+        "*, note_tags(tag, source), note_frames(frame_index, timestamp_seconds, public_url, description)")
     query = (
         supabase.table("notes")
-        .select("*, note_tags(tag, source), note_frames(frame_index, timestamp_seconds, public_url, description)")
+        .select(columns)
         .eq("user_id", user_id)
         .order("created_at", desc=True)
     )
@@ -300,7 +311,8 @@ class MemoryUpdate(BaseModel):
     remind_at: Optional[datetime] = None
 
 
-@router.patch("/{note_id}/memory")
+# POST too: Android's HttpURLConnection cannot send PATCH.
+@router.api_route("/{note_id}/memory", methods=["PATCH", "POST"])
 async def update_memory(note_id: str, body: MemoryUpdate, authorization: str = Header(...)):
     """Mark done / archived / back to active, and set or clear a reminder."""
     user_id = _get_user_id(authorization)

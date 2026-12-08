@@ -1,12 +1,15 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
-    <!-- Electric violet tile -->
-    <path android:fillColor="#6B3BFF"
+    <!-- Darkroom tile -->
+    <path android:fillColor="#0E0E0C"
         android:pathData="M13,3h22a10,10 0 0 1 10,10v22a10,10 0 0 1 -10,10h-22a10,10 0 0 1 -10,-10v-22a10,10 0 0 1 10,-10z" />
-    <!-- Lime bookmark with an ink outline -->
-    <path android:fillColor="#C8FF2E" android:strokeColor="#14121F" android:strokeWidth="2"
-        android:pathData="M15,12h18v24l-9,-5.5l-9,5.5z" />
-    <!-- Hot pink spark -->
-    <path android:fillColor="#FF3D7F" android:strokeColor="#14121F" android:strokeWidth="1.5"
-        android:pathData="M36,7.5a4.5,4.5 0 1 1 -0.01,0z" />
+    <!-- A frame of film in warm off-white -->
+    <path android:fillColor="#00000000" android:strokeColor="#F2EFE8" android:strokeWidth="2.2"
+        android:pathData="M15,10.5h18a2,2 0 0 1 2,2v23a2,2 0 0 1 -2,2h-18a2,2 0 0 1 -2,-2v-23a2,2 0 0 1 2,-2z" />
+    <!-- Sprocket holes -->
+    <path android:fillColor="#F2EFE8"
+        android:pathData="M9,13h2v2h-2z M9,18h2v2h-2z M9,23h2v2h-2z M9,28h2v2h-2z M9,33h2v2h-2z M37,13h2v2h-2z M37,18h2v2h-2z M37,23h2v2h-2z M37,28h2v2h-2z M37,33h2v2h-2z" />
+    <!-- Saved: a safety-orange bookmark inside the frame -->
+    <path android:fillColor="#FF5A1F"
+        android:pathData="M19,15h10v16l-5,-3.6l-5,3.6z" />
 </vector>

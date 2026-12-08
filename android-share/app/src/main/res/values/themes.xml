@@ -1,15 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- No window of our own: only the bottom sheet floats over the app you were in. -->
-    <style name="Theme.ReelSharing.Overlay" parent="@android:style/Theme.Material.Light.NoActionBar">
+    <!-- Share popups: no window of our own, only the sheet floats over the app you were in. -->
+    <style name="Theme.ReelSharing.Overlay" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:backgroundDimEnabled">false</item>
-        <item name="android:colorPrimary">#6B3BFF</item>
-        <item name="android:colorPrimaryDark">#14121F</item>
-        <item name="android:colorAccent">#6B3BFF</item>
+        <item name="android:colorPrimary">#FF5A1F</item>
+        <item name="android:colorPrimaryDark">#0E0E0C</item>
+        <item name="android:colorAccent">#FF5A1F</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <!-- The full app (launcher icon): Darkroom, edge to edge. -->
+    <style name="Theme.ReelSharing.App" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/darkroom</item>
+        <item name="android:colorBackground">@color/darkroom</item>
+        <item name="android:colorPrimary">#FF5A1F</item>
+        <item name="android:colorPrimaryDark">#0E0E0C</item>
+        <item name="android:colorAccent">#FF5A1F</item>
+        <item name="android:textColorPrimary">#F2EFE8</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>

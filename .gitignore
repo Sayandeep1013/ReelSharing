@@ -51,3 +51,10 @@ backend/uploads/
 *.webm
 *.avi
 *.mp3
+
+# ── Local credential notes & signing material (repo is PUBLIC) ──
+ReelSharing.txt
+ReelSharing-signing-setup/
+*.p12
+*.jks
+*.keystore

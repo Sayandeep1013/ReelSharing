@@ -346,8 +346,7 @@ public final class MainActivity extends Activity {
                 ui(() -> {
                     busy = false;
                     try {
-                        startActivity(new Intent(Intent.ACTION_VIEW, url)
-                                .addCategory(Intent.CATEGORY_BROWSABLE));
+                        startActivity(signInTab(url));
                         showWaiting();
                     } catch (RuntimeException e) {
                         waitingForLogin = false;
@@ -361,6 +360,22 @@ public final class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    /**
+     * Google sign-in as a Custom Tab (Chrome's in-app layer) rather than a full browser
+     * tab. It lives in ReelSharing's own task, so when sign-in returns the tab is cleared
+     * away instead of being left open behind our see-through sheet. Browsers without
+     * Custom Tabs ignore the extras and open the page normally.
+     */
+    private static Intent signInTab(Uri url) {
+        Intent tab = new Intent(Intent.ACTION_VIEW, url).addCategory(Intent.CATEGORY_BROWSABLE);
+        Bundle session = new Bundle();
+        session.putBinder("android.support.customtabs.extra.SESSION", null);
+        tab.putExtras(session);
+        tab.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", Sheet.VIOLET);
+        tab.putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1);
+        return tab;
     }
 
     private void showWaiting() {

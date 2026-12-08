@@ -27,10 +27,11 @@ public final class AuthCallbackActivity extends Activity {
                 client.completeLogin(data);
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
+                    // No NEW_TASK: stay in the task that holds the sign-in tab, so CLEAR_TOP
+                    // pops that tab (and this activity) off on the way back to MainActivity.
                     Intent open = new Intent(this, MainActivity.class)
                             .setAction(MainActivity.AUTH_RETURNED)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                     startActivity(open);
                     finish();
                 });

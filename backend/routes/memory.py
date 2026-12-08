@@ -9,7 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, Header
 from database import supabase
 from routes.notes import _get_user_id
 from services import summarizer
-from services.memory import advance_visit, build_recap, utcnow
+from services.memory import advance_visit, build_recap, parse_ts, utcnow
 from services.processor import save_summary_embedding, sweep_stale_jobs
 
 logger = logging.getLogger(__name__)
@@ -28,13 +28,22 @@ def _load_memory(user_id: str) -> dict | None:
 
 
 @router.get("/recap")
-async def recap(background_tasks: BackgroundTasks, authorization: str = Header(...)):
+async def recap(background_tasks: BackgroundTasks, authorization: str = Header(...), visit: bool = False):
+    """
+    visit=true  → the user just opened the app: start/continue a visit and record it.
+    visit=false → re-read only (token refresh, a note finished processing). Reads must
+                  not move 'since your last visit', or an idle open tab would reset it.
+    """
     user_id = _get_user_id(authorization)
     sweep_stale_jobs(user_id)
     now = utcnow()
+    memory = _load_memory(user_id)
 
-    since, row = advance_visit(_load_memory(user_id), now)
-    supabase.table("user_memory").upsert({"user_id": user_id, **row}, on_conflict="user_id").execute()
+    if visit:
+        since, row = advance_visit(memory, now)
+        supabase.table("user_memory").upsert({"user_id": user_id, **row}, on_conflict="user_id").execute()
+    else:
+        since = parse_ts((memory or {}).get("previous_visit_at"))
 
     notes = (
         supabase.table("notes").select(_RECAP_COLUMNS)

@@ -282,12 +282,15 @@ public final class MainActivity extends Activity {
             final String noteId = note.optString("id");
             final String actionId = action.optString("id");
             list.addView(Sheet.todo(this, action.optString("text"), note.optString("title"),
-                    () -> ReelClient.IO.execute(() -> {
+                    undo -> ReelClient.IO.execute(() -> {
                         try {
                             client.completeAction(noteId, actionId);
                             ui(() -> toast("Nice. Done ✓"));
                         } catch (Exception e) {
-                            ui(() -> toast("Couldn't update that. Try again in the vault."));
+                            ui(() -> {
+                                undo.run(); // the server still has it open: show that honestly
+                                toast("Couldn't save that tick. Try again.");
+                            });
                         }
                     })));
         }

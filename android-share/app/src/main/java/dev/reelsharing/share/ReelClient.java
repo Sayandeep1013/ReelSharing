@@ -162,7 +162,8 @@ final class ReelClient {
 
     /** "Since your last visit" summary for the home sheet. */
     synchronized JSONObject recap() throws Exception {
-        Response result = authorized("GET", API + "/memory/recap", null);
+        // Opening the app home is a visit: it moves "since your last visit".
+        Response result = authorized("GET", API + "/memory/recap?visit=true", null);
         return new JSONObject(result.body);
     }
 

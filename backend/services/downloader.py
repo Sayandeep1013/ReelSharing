@@ -11,6 +11,24 @@ from concurrent.futures import ThreadPoolExecutor
 import yt_dlp
 
 logger = logging.getLogger(__name__)
+
+
+class VideoTooLong(ValueError):
+    """Skipped by the duration filter: a real limit, not a platform block."""
+
+
+_BLOCK_SIGNALS = ("login", "log in", "sign in", "rate-limit", "rate limit", "rate_limit", "blocked",
+                  "403", "429", "cookies", "not a bot", "too many requests", "forbidden")
+
+
+def is_platform_block(exc: Exception) -> bool:
+    """True when the platform refused the server (login wall, rate limit, bot check)."""
+    if isinstance(exc, (VideoTooLong, FileNotFoundError)):
+        return False
+    text = str(exc).lower()
+    return any(signal in text for signal in _BLOCK_SIGNALS)
+
+
 _executor = ThreadPoolExecutor(max_workers=2)
 
 
@@ -78,6 +96,8 @@ def _download_sync(url: str, output_dir: str) -> tuple[str, dict]:
                 break
 
     if not video_path:
+        if (info.get("duration") or 0) > 180:
+            raise VideoTooLong("This video is longer than the 3-minute limit. Upload a shorter clip instead.")
         logger.error("yt-dlp completed but no output file found in %s", output_dir)
         raise FileNotFoundError("yt-dlp did not produce a video file")
 

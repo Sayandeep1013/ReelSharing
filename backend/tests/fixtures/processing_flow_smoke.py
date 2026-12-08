@@ -331,8 +331,11 @@ class ReelEndToEnd(unittest.TestCase):
         self.assertEqual(self.client.post(f"/notes/{nid}/retry", headers=self.headers).status_code, 409)
 
         # First recap: welcome; the note is new and unopened.
-        recap = self.client.get("/memory/recap", headers=self.headers).json()
+        recap = self.client.get("/memory/recap", headers=self.headers, params={"visit": "true"}).json()
         self.assertTrue(recap["first_visit"])
+        self.assertEqual(len(self.db.tables["user_memory"]), 1)
+        self.client.get("/memory/recap", headers=self.headers)  # plain reads never record a visit
+        self.assertEqual(len(self.db.tables["user_memory"]), 1)
         self.assertEqual(recap["totals"]["unopened"], 1)
 
         opened = self.client.post(f"/notes/{nid}/opened", headers=self.headers).json()
@@ -344,6 +347,13 @@ class ReelEndToEnd(unittest.TestCase):
         for action in actions:
             done = self.client.patch(f"/notes/{nid}/actions/{action['id']}", headers=self.headers, json={"done": True}).json()
         self.assertEqual(done["user_state"], "done")  # finishing every action finishes the save
+        last = actions[-1]["id"]
+        undone = self.client.post(f"/notes/{nid}/actions/{last}", headers=self.headers, json={"done": False}).json()
+        self.assertEqual(undone["user_state"], "opened")  # unticking reopens (POST alias used by Android)
+        self.client.patch(f"/notes/{nid}/actions/{last}", headers=self.headers, json={"done": True})
+        self.client.patch(f"/notes/{nid}/memory", headers=self.headers, json={"user_state": "opened"})
+        edited = self.client.patch(f"/notes/{nid}/actions/{last}", headers=self.headers, json={"text": "Bake it Saturday"}).json()
+        self.assertEqual(edited["user_state"], "opened")  # a text edit never closes a save
 
         patched = self.client.patch(f"/notes/{nid}/memory", headers=self.headers,
                                     json={"user_state": "archived", "remind_at": None}).json()

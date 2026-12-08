@@ -191,7 +191,8 @@ async def _page_fallback(note_id: str, url: str, platform: str, work_dir: str, b
         return None
     metadata = {**page}
     if base:  # e.g. YouTube oEmbed: trust its title/author/thumbnail over the page's
-        metadata.update({k: v for k, v in base.items() if v and k in ("title", "uploader", "thumbnail", "webpage_url")})
+        metadata.update({k: v for k, v in base.items()
+                         if v and k in ("title", "uploader", "thumbnail", "webpage_url", "duration")})
     _update_note(note_id, title=(metadata.get("title") or "")[:255],
                  thumbnail_url=metadata.get("thumbnail", ""), metadata=metadata)
 
@@ -206,12 +207,30 @@ async def _page_fallback(note_id: str, url: str, platform: str, work_dir: str, b
     return metadata, page["description"], frames
 
 
-def reset_for_retry(note_id: str):
-    """Remove derived rows so a retried note starts clean (user tags are kept)."""
+# Notes whose pipeline is running in this process. The stale-job sweep and retry
+# must never touch these, or two pipelines would write to the same note.
+_running: set[str] = set()
+
+
+def claim_retry(note_id: str, user_id: str) -> bool:
+    """
+    Atomically move a failed note back to pending. Returns False if it wasn't
+    failed (already retrying, double tap) or its pipeline is still alive here.
+    Derived rows are only cleared after the claim succeeds.
+    """
+    if note_id in _running:
+        return False
+    claimed = (
+        supabase.table("notes")
+        .update({"status": "pending", "status_message": "Queued for retry...", "error_message": None})
+        .eq("id", note_id).eq("user_id", user_id).eq("status", "failed").execute()
+    )
+    if not claimed.data:
+        return False
     supabase.table("note_frames").delete().eq("note_id", note_id).execute()
     supabase.table("note_embeddings").delete().eq("note_id", note_id).execute()
     supabase.table("note_tags").delete().eq("note_id", note_id).eq("source", "ai").execute()
-    _update_note(note_id, status="pending", status_message="Queued for retry...", error_message=None)
+    return True
 
 
 def sweep_stale_jobs(user_id: str | None = None) -> int:
@@ -222,14 +241,18 @@ def sweep_stale_jobs(user_id: str | None = None) -> int:
     """
     cutoff = (utcnow() - STALE_JOB_AFTER).isoformat()
     try:
-        query = (supabase.table("notes").update({
+        query = (supabase.table("notes").select("id")
+                 .in_("status", list(IN_PROGRESS)).lt("updated_at", cutoff))
+        if user_id:
+            query = query.eq("user_id", user_id)
+        stale = [row["id"] for row in (query.execute().data or []) if row["id"] not in _running]
+        if not stale:
+            return 0
+        result = (supabase.table("notes").update({
             "status": "failed",
             "status_message": "Interrupted",
             "error_message": "Processing was interrupted (the server restarted). Tap Retry.",
-        }).in_("status", list(IN_PROGRESS)).lt("updated_at", cutoff))
-        if user_id:
-            query = query.eq("user_id", user_id)
-        result = query.execute()
+        }).in_("id", stale).in_("status", list(IN_PROGRESS)).execute())
         count = len(result.data or [])
         if count:
             logger.warning("Marked %d interrupted note(s) as failed", count)
@@ -246,6 +269,7 @@ async def run_pipeline(note_id: str, url: str = None, local_video_path: str = No
 
     work_dir = tempfile.mkdtemp(prefix="reelsharing_")
     pipeline_start = time.monotonic()
+    _running.add(note_id)
 
     try:
         transcript_segments: list[dict] = []
@@ -278,7 +302,9 @@ async def run_pipeline(note_id: str, url: str = None, local_video_path: str = No
             try:
                 video_path, metadata = await downloader.download_from_url(url, work_dir)
             except Exception as download_error:
-                logger.warning("[%s] Video download blocked/failed: %s", note_id[:8], download_error)
+                if not downloader.is_platform_block(download_error):
+                    raise  # too long, removed, unsupported: a real failure, not a block
+                logger.warning("[%s] Platform blocked the video download: %s", note_id[:8], download_error)
                 fallback = await _page_fallback(note_id, url, platform, work_dir)
                 if not fallback:
                     raise
@@ -359,5 +385,6 @@ async def run_pipeline(note_id: str, url: str = None, local_video_path: str = No
         _update_note(note_id, status="failed", status_message="Processing failed", error_message=str(e)[:2000])
 
     finally:
+        _running.discard(note_id)
         shutil.rmtree(work_dir, ignore_errors=True)
         logger.info("=" * 60)

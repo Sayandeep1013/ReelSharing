@@ -13,7 +13,9 @@ from services.embedder import get_query_embedding
 from services import summarizer
 from services.content_details import CATEGORIES, DETAILS_KEY, media_duration
 from services.memory import USER_STATES, new_action, utcnow
-from services.processor import reset_for_retry, run_pipeline, sweep_stale_jobs
+from services.processor import claim_retry, run_pipeline, sweep_stale_jobs
+
+MAX_ACTIONS_PER_NOTE = 12
 
 router = APIRouter(prefix="/notes", tags=["notes"])
 
@@ -170,7 +172,9 @@ async def add_content_details(note_id: str, authorization: str = Header(...)):
         return {"metadata": metadata, "duration_seconds": note["duration_seconds"]}
 
     transcript, frames = note.get("transcript") or [], note.get("note_frames") or []
-    if not transcript and not frames:
+    # Notes built from a blocked post's caption keep that caption as their evidence.
+    page_text = metadata.get("description") if metadata.get("evidence_source") == "page" else None
+    if not transcript and not frames and not page_text:
         raise HTTPException(status_code=422, detail="No saved captions or key frames to use for structured details")
     source = {
         **metadata,
@@ -179,7 +183,7 @@ async def add_content_details(note_id: str, authorization: str = Header(...)):
         "duration": note["duration_seconds"] or media_duration(metadata),
     }
     try:
-        result = await summarizer.generate_structured_note(source, transcript, frames)
+        result = await summarizer.generate_structured_note(source, transcript, frames, page_text=page_text)
     except summarizer.SummaryFailed as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     details = result.get("content_details")
@@ -257,11 +261,10 @@ async def retry_note(note_id: str, background_tasks: BackgroundTasks, authorizat
     """Re-run a failed link note (blocked fetch, interrupted job, AI outage)."""
     user_id = _get_user_id(authorization)
     note = _owned(note_id, user_id, "status, original_url")
-    if note["status"] != "failed":
-        raise HTTPException(status_code=409, detail="Only failed notes can be retried")
     if not note.get("original_url"):
         raise HTTPException(status_code=422, detail="Uploaded files aren't kept after processing. Upload the file again.")
-    reset_for_retry(note_id)
+    if note["status"] != "failed" or not claim_retry(note_id, user_id):
+        raise HTTPException(status_code=409, detail="Only failed notes can be retried (this one may already be retrying)")
     background_tasks.add_task(run_pipeline, note_id=note_id, url=note["original_url"])
     return {"note_id": note_id, "status": "pending"}
 
@@ -331,7 +334,13 @@ async def add_action(note_id: str, body: ActionCreate, authorization: str = Head
     action = new_action(body.text, source="user")
     if not action:
         raise HTTPException(status_code=400, detail="Action text cannot be empty")
-    actions = [*(note.get("next_actions") or []), action][-12:]
+    actions = list(note.get("next_actions") or [])
+    if len(actions) >= MAX_ACTIONS_PER_NOTE:
+        finished = next((a for a in actions if isinstance(a, dict) and a.get("done")), None)
+        if finished is None:
+            raise HTTPException(status_code=409, detail=f"A save can have up to {MAX_ACTIONS_PER_NOTE} open to-dos")
+        actions.remove(finished)  # make room by dropping a completed one, never an open one
+    actions.append(action)
     _save(note_id, user_id, {"next_actions": actions})
     return {"next_actions": actions}
 
@@ -345,14 +354,18 @@ async def update_action(note_id: str, action_id: str, body: ActionUpdate, author
     target = next((a for a in actions if isinstance(a, dict) and a.get("id") == action_id), None)
     if target is None:
         raise HTTPException(status_code=404, detail="Action not found")
+    was_done = bool(target.get("done"))
     if body.done is not None:
         target["done"] = body.done
     if body.text is not None:
         target["text"] = " ".join(body.text.split())[:140]
     fields = {"next_actions": actions}
-    # Finishing the last open action finishes the save.
-    if actions and all(a.get("done") for a in actions if isinstance(a, dict)) and note.get("user_state") != "archived":
-        fields["user_state"] = "done"
+    state = note.get("user_state")
+    if body.done is True and not was_done and state != "archived" \
+            and all(a.get("done") for a in actions if isinstance(a, dict)):
+        fields["user_state"] = "done"    # ticking the last open to-do finishes the save
+    elif body.done is False and was_done and state == "done":
+        fields["user_state"] = "opened"  # unticking reopens it
     saved = _save(note_id, user_id, fields)
     return {"next_actions": actions, "user_state": saved.get("user_state")}
 

@@ -107,8 +107,9 @@ export async function retryNote(token: string, noteId: string) {
 }
 
 // ── Memory layer ────────────────────────────────────────────────────────────
-export async function fetchRecap(token: string): Promise<Recap> {
-  return authFetch(`/memory/recap`, token);
+/** visit=true records a visit (moves "since your last visit"); use it once per app open. */
+export async function fetchRecap(token: string, visit = false): Promise<Recap> {
+  return authFetch(`/memory/recap?visit=${visit}`, token);
 }
 
 export async function markOpened(token: string, noteId: string) {

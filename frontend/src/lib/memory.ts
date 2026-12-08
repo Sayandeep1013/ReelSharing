@@ -44,12 +44,19 @@ export function matchesState(note: Pick<Note, "user_state">, filter: StateFilter
 /** Reminder presets, as ISO strings in the user's local time. */
 export function reminderPresets(now = new Date()) {
   const at9 = (d: Date) => { d.setHours(9, 0, 0, 0); return d; };
-  const tomorrow = at9(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
-  const saturday = at9(new Date(now.getFullYear(), now.getMonth(), now.getDate() + ((6 - now.getDay() + 7) % 7 || 7)));
-  const nextWeek = at9(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7));
+  const day = (offset: number) => at9(new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset));
+  const weekday = now.getDay(); // 0 = Sunday, 6 = Saturday
+  const early = now.getHours() < 9;
+  // Saturday/Sunday before 9am → today; Saturday later → Sunday; Sunday later → next Saturday.
+  const weekendOffset = (weekday === 6 || weekday === 0) && early ? 0
+    : weekday === 6 ? 1
+    : (6 - weekday + 7) % 7 || 7;
+  const tomorrow = day(1);
+  const weekend = day(weekendOffset);
+  const nextWeek = day(7);
   return [
     { label: "Tomorrow", value: tomorrow.toISOString() },
-    { label: "This weekend", value: saturday.toISOString() },
+    { label: weekday === 0 && !early ? "Next weekend" : "This weekend", value: weekend.toISOString() },
     { label: "Next week", value: nextWeek.toISOString() },
   ];
 }

@@ -240,8 +240,13 @@ final class Sheet {
         return row;
     }
 
+    /** Called when a to-do is ticked; call {@code undo} if saving the tick failed. */
+    interface Tick {
+        void run(Runnable undo);
+    }
+
     /** One to-do: round tick box + text + the save it belongs to. */
-    static View todo(Activity activity, String action, String source, Runnable onTick) {
+    static View todo(Activity activity, String action, String source, Tick onTick) {
         Kit kit = new Kit(activity);
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -266,14 +271,24 @@ final class Sheet {
         words.addView(from);
         row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        box.setOnClickListener(v -> {
-            box.setOnClickListener(null);
+        final int plainFlags = main.getPaintFlags();
+        View.OnClickListener[] tick = new View.OnClickListener[1];
+        Runnable undo = () -> {
+            box.setText("");
+            box.setBackground(shape(PAPER, kit.px(99), kit.px(2), INK));
+            main.setPaintFlags(plainFlags);
+            main.setTextColor(INK);
+            box.setOnClickListener(tick[0]);
+        };
+        tick[0] = v -> {
+            box.setOnClickListener(null); // no double submits while saving
             box.setText("✓");
             box.setBackground(shape(LIME, kit.px(99), kit.px(2), INK));
-            main.setPaintFlags(main.getPaintFlags() | android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
+            main.setPaintFlags(plainFlags | android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
             main.setTextColor(MUTED);
-            onTick.run();
-        });
+            onTick.run(undo);
+        };
+        box.setOnClickListener(tick[0]);
         return row;
     }
 

@@ -8,8 +8,12 @@ evidence='page' so the UI can say exactly what the summary is based on.
 """
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import logging
 import re
+import socket
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -103,12 +107,38 @@ async def read_page(url: str, platform: str) -> dict | None:
     return parsed
 
 
+async def _is_public_http_url(url: str) -> bool:
+    """
+    The cover URL comes from whatever page the user shared, so never let it point
+    the server at itself or its private network (SSRF).
+    """
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+        return False
+    try:
+        infos = await asyncio.to_thread(socket.getaddrinfo, parsed.hostname, parsed.port or 443, 0, socket.SOCK_STREAM)
+    except OSError:
+        return False
+    addresses = {info[4][0] for info in infos}
+    return bool(addresses) and all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addresses)
+
+
 async def download_image(url: str, path: str) -> bool:
     if not url:
         return False
     try:
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-            resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as client:
+            for _ in range(4):  # follow redirects by hand, re-checking every hop
+                if not await _is_public_http_url(url):
+                    logger.warning("Cover image URL rejected (not a public http(s) host)")
+                    return False
+                resp = await client.get(url, headers={"User-Agent": "Mozilla/5.0"})
+                if resp.is_redirect and resp.headers.get("location"):
+                    url = urljoin(url, resp.headers["location"])
+                    continue
+                break
+            else:
+                return False
             resp.raise_for_status()
             if not resp.headers.get("content-type", "").startswith("image/") or len(resp.content) > 8_000_000:
                 return False

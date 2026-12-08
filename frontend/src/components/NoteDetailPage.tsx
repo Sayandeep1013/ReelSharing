@@ -180,7 +180,8 @@ export default function NoteDetailPage({ noteId, user }: Props) {
   const details = getContentDetails(note.metadata);
   const duration = clipDuration(note);
   const published = sourceDate(note.metadata);
-  const canEnrich = Boolean(note.transcript?.length || note.note_frames?.some((frame) => frame.description?.trim() || frame.ocr_text?.trim()));
+  const canEnrich = Boolean(note.evidence === "page" || note.transcript?.length
+    || note.note_frames?.some((frame) => frame.description?.trim() || frame.ocr_text?.trim()));
   const tags = note.note_tags ?? [];
   const hasCover = coverCandidates(note).length > 0;
   const failure = note.status === "failed" ? processingFailure(note.platform, note.error_message) : null;

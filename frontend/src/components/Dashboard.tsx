@@ -24,6 +24,7 @@ export default function Dashboard({ user }: Props) {
   const [recap, setRecap] = useState<Recap | null>(null);
   const [stateFilter, setStateFilter] = useState<StateFilter>("active");
   const statusById = useRef(new Map<string, string>());
+  const visitRecorded = useRef(false);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchMode, setSearchMode] = useState<"text" | "semantic">("text");
@@ -37,13 +38,16 @@ export default function Dashboard({ user }: Props) {
   const loadRecap = useCallback(async () => {
     if (!token) return;
     try {
-      setRecap(await fetchRecap(token));
+      // Only the first load of this page counts as a visit. Later reloads (hourly token
+      // refresh, a note finishing) must not reset "since your last visit".
+      const visit = !visitRecorded.current;
+      setRecap(await fetchRecap(token, visit));
+      if (visit) visitRecorded.current = true;
     } catch {
       // The vault still works without the recap panel.
     }
   }, [token]);
 
-  // The recap marks a visit, so load it once per token rather than on every filter change.
   useEffect(() => { loadRecap(); }, [loadRecap]);
 
   const loadNotes = useCallback(async () => {

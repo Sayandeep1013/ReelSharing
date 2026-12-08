@@ -1,25 +1,30 @@
 package dev.reelsharing.share;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
-import android.view.Gravity;
-import android.view.ViewGroup;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public final class MainActivity extends Activity {
     static final String AUTH_RETURNED = "dev.reelsharing.share.AUTH_RETURNED";
     private ReelClient client;
-    private AlertDialog dialog;
+    private Dialog dialog;
+    private TextView updateButton;
     private String sharedLink;
     private boolean busy;
     private boolean waitingForLogin;
@@ -34,8 +39,7 @@ public final class MainActivity extends Activity {
         }
         if (state != null && state.getBoolean("queueBusy")) {
             // A recreated UI cannot know if the prior POST was accepted.
-            showEnd("Check your ReelSharing vault",
-                    "A request may have reached the server. Check before sharing again.");
+            showEnd("Check your vault", "That save may already have reached ReelSharing. Check before sharing again.");
             return;
         }
         handle(getIntent());
@@ -79,8 +83,8 @@ public final class MainActivity extends Activity {
         if (Intent.ACTION_SEND.equals(intent.getAction())) {
             sharedLink = extract(intent);
             if (sharedLink == null) {
-                showEnd("No supported link found",
-                        "Share a video link from Instagram, YouTube, Reddit, or another supported site.");
+                showEnd("No video link here",
+                        "Share a reel, short or video link from Instagram, YouTube, Reddit or TikTok.");
                 return;
             }
             showShare();
@@ -131,56 +135,190 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void showShare() {
-        final String link = sharedLink;
-        final String host = Uri.parse(link).getHost();
-        if (!client.hasSession()) {
-            display(new AlertDialog.Builder(this)
-                    .setTitle("Sign in to save links")
-                    .setMessage("Use the same Google account as your ReelSharing vault.")
-                    .setPositiveButton("Sign in with Google", (d, w) -> startLogin())
-                    .setNegativeButton("Cancel", (d, w) -> cancelShare()));
-            return;
-        }
-        display(new AlertDialog.Builder(this)
-                .setTitle("Save to ReelSharing?")
-                .setMessage("Add this link from " + host + " to your video vault. Nothing is saved until you tap Save.")
-                .setPositiveButton("Save", (d, w) -> submit(link))
-                .setNegativeButton("Cancel", (d, w) -> cancelShare()));
+    // ── Share flow ─────────────────────────────────────────────────────────
+
+    private static String kind(String link) {
+        String lower = link.toLowerCase(Locale.ROOT);
+        if (lower.contains("/reel")) return "reel";
+        if (lower.contains("/shorts/")) return "short";
+        if (lower.contains("reddit.com") || lower.contains("redd.it")) return "post";
+        return "video";
     }
 
-    private void showAccount() {
-        AlertDialog.Builder pane = new AlertDialog.Builder(this)
-                .setTitle("ReelSharing")
-                .setMessage(client.hasSession()
-                        ? "Ready. Share a link from another app and choose ReelSharing."
-                        : "Sign in once, then share video links to ReelSharing from other apps.")
-                .setNegativeButton("Close", (d, w) -> finish());
-        String updateLabel = UpdateNotice.available(this) ? "Update available" : "Check for updates";
-        if (client.hasSession()) {
-            pane.setPositiveButton(updateLabel, (d, w) -> openUpdates());
-            pane.setNeutralButton("Sign out on this device", (d, w) -> {
-                progress("Signing out…");
-                ReelClient.IO.execute(() -> {
-                    client.signOut();
-                    ui(() -> { busy = false; showAccount(); });
-                });
-            });
-        } else {
-            pane.setPositiveButton("Sign in with Google", (d, w) -> startLogin());
-            pane.setNeutralButton(updateLabel, (d, w) -> openUpdates());
+    private static String site(String host) {
+        if (host == null) return "this site";
+        String h = host.toLowerCase(Locale.ROOT).replaceFirst("^(www|m|old|vm)\\.", "");
+        if (h.contains("instagram")) return "Instagram";
+        if (h.contains("youtu")) return "YouTube";
+        if (h.contains("reddit") || h.equals("redd.it")) return "Reddit";
+        if (h.contains("tiktok")) return "TikTok";
+        if (h.equals("x.com") || h.contains("twitter")) return "X";
+        if (h.contains("vimeo")) return "Vimeo";
+        return h;
+    }
+
+    private void showShare() {
+        final String link = sharedLink;
+        final String from = site(Uri.parse(link).getHost());
+        ReelClient.warmUp();
+        if (!client.hasSession()) {
+            display(new Sheet(this).sticker("One-time setup", Sheet.SUN)
+                    .title("Sign in, then keep scrolling")
+                    .message("Use the same Google account as your ReelSharing vault. You'll come straight back to this "
+                            + from + " " + kind(link) + ".")
+                    .view(Sheet.linkChip(this, link))
+                    .primary("Continue with Google", this::startLogin)
+                    .secondary("Cancel", this::cancelShare));
+            return;
         }
-        display(pane);
+        display(new Sheet(this).sticker("Save to ReelSharing", Sheet.PINK)
+                .title("Save this " + kind(link) + "?")
+                .message("From " + from + ". We'll summarise it, transcribe it and file it while you keep scrolling.")
+                .view(Sheet.linkChip(this, link))
+                .primary("Save it", () -> submit(link))
+                .secondary("Cancel", this::cancelShare));
+    }
+
+    private void submit(String url) {
+        progress("Saving to your vault…");
+        ReelClient.IO.execute(() -> {
+            try {
+                client.queue(url);
+                client.discardReturnShare(url);
+                ui(this::showSaved);
+            } catch (ReelClient.SignInRequired e) {
+                ui(() -> { busy = false; showShare(); });
+            } catch (Exception e) {
+                ui(() -> {
+                    busy = false;
+                    display(new Sheet(this).sticker("Hmm", Sheet.SUN)
+                            .title("Couldn't confirm the save")
+                            .message("Check your vault first. If the link isn't there, retry the same link.")
+                            .primary("Retry this link", () -> submit(url))
+                            .secondary("Close", this::finish));
+                });
+            }
+        });
+    }
+
+    private void showSaved() {
+        busy = false;
+        display(new Sheet(this).view(Sheet.check(this))
+                .title("Saved!")
+                .message("Back to scrolling. It'll be summarised and waiting in your vault.")
+                .cancelable(true));
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (!isFinishing() && !isDestroyed()) finish();
+        }, 1300);
+    }
+
+    // ── Home: what you saved and what to do with it ────────────────────────
+
+    private void showAccount() {
+        updateButton = null;
+        if (client.hasSession()) {
+            showHome();
+            return;
+        }
+        Sheet sheet = new Sheet(this).sticker("ReelSharing", Sheet.LIME)
+                .title("Save reels in one tap")
+                .message("Sign in once. Then in Instagram, YouTube or Reddit tap Share → ReelSharing and keep scrolling. "
+                        + "We'll summarise, transcribe and remember it for you.")
+                .primary("Sign in with Google", this::startLogin)
+                .secondary(updateLabel(), this::openUpdates)
+                .link("Close", this::finish);
+        updateButton = sheet.button(Sheet.SECONDARY);
+        display(sheet);
+    }
+
+    private void showHome() {
+        display(new Sheet(this).sticker("Your vault", Sheet.LIME)
+                .view(Sheet.spinner(this, "Remembering what you saved…"))
+                .link("Close", this::finish));
+        ReelClient.IO.execute(() -> {
+            try {
+                JSONObject recap = client.recap();
+                ui(() -> renderHome(recap));
+            } catch (ReelClient.SignInRequired e) {
+                ui(this::showAccount);
+            } catch (Exception e) {
+                ui(() -> renderHome(null));
+            }
+        });
+    }
+
+    private void renderHome(JSONObject recap) {
+        Sheet sheet = new Sheet(this).sticker("Your vault", Sheet.LIME);
+        if (recap == null) {
+            sheet.title("Ready when you are")
+                    .message("Couldn't reach your vault right now (the server may be waking up). Sharing still works.");
+        } else {
+            JSONObject totals = recap.optJSONObject("totals");
+            int fresh = recap.optInt("new_count", 0);
+            int todo = totals == null ? 0 : totals.optInt("open_actions", 0);
+            int unopened = totals == null ? 0 : totals.optInt("unopened", 0);
+            sheet.title(recap.optString("headline", "Your vault"));
+            sheet.view(Sheet.stats(this,
+                    new String[]{fresh + " new", todo + " to do", unopened + " unopened"},
+                    new int[]{Sheet.PINK, Sheet.VIOLET, Sheet.SUN}));
+            View todos = todoList(recap.optJSONArray("open_actions"));
+            if (todos != null) sheet.view(todos);
+        }
+        sheet.primary("Open my vault", this::openVault)
+                .secondary(updateLabel(), this::openUpdates)
+                .link("Sign out on this device", this::signOut);
+        updateButton = sheet.button(Sheet.SECONDARY);
+        display(sheet);
+    }
+
+    private View todoList(JSONArray items) {
+        if (items == null || items.length() == 0) return null;
+        LinearLayout list = Sheet.column(this, 8);
+        for (int i = 0; i < Math.min(items.length(), 3); i++) {
+            JSONObject item = items.optJSONObject(i);
+            JSONObject note = item == null ? null : item.optJSONObject("note");
+            JSONObject action = item == null ? null : item.optJSONObject("action");
+            if (note == null || action == null) continue;
+            final String noteId = note.optString("id");
+            final String actionId = action.optString("id");
+            list.addView(Sheet.todo(this, action.optString("text"), note.optString("title"),
+                    () -> ReelClient.IO.execute(() -> {
+                        try {
+                            client.completeAction(noteId, actionId);
+                            ui(() -> toast("Nice. Done ✓"));
+                        } catch (Exception e) {
+                            ui(() -> toast("Couldn't update that. Try again in the vault."));
+                        }
+                    })));
+        }
+        return list.getChildCount() == 0 ? null : list;
+    }
+
+    private void openVault() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(ReelClient.WEB + "/dashboard"))
+                    .addCategory(Intent.CATEGORY_BROWSABLE));
+        } catch (RuntimeException e) {
+            toast("No browser found to open your vault.");
+        }
+        finish();
+    }
+
+    private void signOut() {
+        progress("Signing out…");
+        ReelClient.IO.execute(() -> {
+            client.signOut();
+            ui(() -> { busy = false; showAccount(); });
+        });
+    }
+
+    private String updateLabel() {
+        return UpdateNotice.available(this) ? "Update available ✨" : "Check for updates";
     }
 
     private void checkForQuietUpdate() {
-        final AlertDialog account = dialog;
-        final int button = client.hasSession() ? AlertDialog.BUTTON_POSITIVE : AlertDialog.BUTTON_NEUTRAL;
         UpdateNotice.maybeCheck(getApplicationContext(), () -> ui(() -> {
-            if (dialog == account && account.isShowing() && account.getButton(button) != null) {
-                account.getButton(button).setText(UpdateNotice.available(this)
-                        ? "Update available" : "Check for updates");
-            }
+            if (updateButton != null && dialog != null && dialog.isShowing()) updateButton.setText(updateLabel());
         }));
     }
 
@@ -193,6 +331,8 @@ public final class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == 702 && !isFinishing()) showAccount();
     }
+
+    // ── Sign-in ────────────────────────────────────────────────────────────
 
     private void startLogin() {
         waitingForLogin = true;
@@ -221,58 +361,30 @@ public final class MainActivity extends Activity {
     }
 
     private void showWaiting() {
-        display(new AlertDialog.Builder(this)
-                .setTitle("Waiting for Google sign-in")
-                .setMessage("Finish sign-in in your browser and let it open ReelSharing. If you end up on the website instead, the Android OAuth redirect may not be enabled.")
-                .setPositiveButton("Restart sign-in", (d, w) -> startLogin())
-                .setNegativeButton("Close", (d, w) -> finish()));
+        display(new Sheet(this).sticker("Almost there", Sheet.SUN)
+                .title("Finish signing in")
+                .message("Complete Google sign-in in your browser and it will hop back here. "
+                        + "If you land on the website instead, the app's sign-in redirect isn't enabled yet.")
+                .primary("Restart sign-in", this::startLogin)
+                .secondary("Close", this::finish));
     }
 
-    private void submit(String url) {
-        progress("Adding link to ReelSharing…");
-        ReelClient.IO.execute(() -> {
-            try {
-                client.queue(url);
-                client.discardReturnShare(url);
-                ui(() -> { toast("Queued in ReelSharing"); finish(); });
-            } catch (ReelClient.SignInRequired e) {
-                ui(() -> { busy = false; showShare(); });
-            } catch (Exception e) {
-                ui(() -> {
-                    busy = false;
-                    display(new AlertDialog.Builder(this).setTitle("Couldn't confirm the save")
-                            .setMessage("Check your vault first. If the link is missing, retry the same link.")
-                            .setPositiveButton("Retry this link", (d, w) -> submit(url))
-                            .setNegativeButton("Close", (d, w) -> finish()));
-                });
-            }
-        });
-    }
+    // ── Plumbing ───────────────────────────────────────────────────────────
 
     private void progress(String message) {
         busy = true;
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.HORIZONTAL);
-        content.setGravity(Gravity.CENTER_VERTICAL);
-        int inset = (int) (24 * getResources().getDisplayMetrics().density);
-        content.setPadding(inset, inset, inset, inset);
-        content.addView(new ProgressBar(this));
-        TextView label = new TextView(this);
-        label.setPadding(inset, 0, 0, 0);
-        label.setText(message);
-        content.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        display(new AlertDialog.Builder(this).setView(content).setCancelable(false));
+        display(new Sheet(this).view(Sheet.spinner(this, message)).cancelable(false));
     }
 
     private void showEnd(String title, String message) {
         busy = false;
-        display(new AlertDialog.Builder(this).setTitle(title).setMessage(message)
-                .setPositiveButton("Close", (d, w) -> finish()));
+        display(new Sheet(this).sticker("ReelSharing", Sheet.SUN).title(title).message(message)
+                .primary("Close", this::finish));
     }
 
-    private void display(AlertDialog.Builder builder) {
+    private void display(Sheet sheet) {
         if (dialog != null) dialog.dismiss();
-        dialog = builder.create();
+        dialog = sheet.create();
         dialog.setOnCancelListener(d -> {
             if (sharedLink != null && !waitingForLogin) cancelShare();
             else finish();

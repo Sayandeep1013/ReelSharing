@@ -1,14 +1,13 @@
 package dev.reelsharing.share;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
-import android.widget.TextView;
 
 public final class AuthCallbackActivity extends Activity {
-    private AlertDialog progress;
+    private Dialog progress;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -20,11 +19,8 @@ public final class AuthCallbackActivity extends Activity {
             finish();
             return;
         }
-        TextView message = new TextView(this);
-        int pad = (int) (24 * getResources().getDisplayMetrics().density);
-        message.setPadding(pad, pad, pad, pad);
-        message.setText("Finishing Google sign-in…");
-        progress = new AlertDialog.Builder(this).setView(message).setCancelable(false).show();
+        progress = new Sheet(this).view(Sheet.spinner(this, "Finishing Google sign-in…")).cancelable(false).create();
+        progress.show();
         ReelClient client = new ReelClient(getApplicationContext());
         ReelClient.IO.execute(() -> {
             try {
@@ -42,11 +38,12 @@ public final class AuthCallbackActivity extends Activity {
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     progress.dismiss();
-                    progress = new AlertDialog.Builder(this)
-                            .setTitle("Sign-in didn’t finish")
-                            .setMessage("Open ReelSharing and try signing in again. No link was submitted.")
-                            .setPositiveButton("Close", (dialog, button) -> finish())
-                            .setOnCancelListener(dialog -> finish()).show();
+                    progress = new Sheet(this).sticker("Oops", Sheet.SUN)
+                            .title("Sign-in didn’t finish")
+                            .message("Open ReelSharing and try signing in again. No link was submitted.")
+                            .primary("Close", this::finish).create();
+                    progress.setOnCancelListener(dialog -> finish());
+                    progress.show();
                 });
             }
         });

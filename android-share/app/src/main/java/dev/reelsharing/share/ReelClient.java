@@ -25,6 +25,7 @@ final class ReelClient {
             java.util.concurrent.Executors.newSingleThreadExecutor();
     private static final String AUTH = base(BuildConfig.SUPABASE_URL) + "/auth/v1";
     private static final String API = base(BuildConfig.API_URL);
+    static final String WEB = base(BuildConfig.WEB_URL);
     private static final long TEN_MINUTES_MS = 10 * 60 * 1000;
     private final SecureStore store;
 
@@ -159,6 +160,57 @@ final class ReelClient {
         }
     }
 
+    /** "Since your last visit" summary for the home sheet. */
+    synchronized JSONObject recap() throws Exception {
+        Response result = authorized("GET", API + "/memory/recap", null);
+        return new JSONObject(result.body);
+    }
+
+    /** Tick off one to-do from the home sheet. */
+    synchronized void completeAction(String noteId, String actionId) throws Exception {
+        authorized("POST", API + "/notes/" + Uri.encode(noteId) + "/actions/" + Uri.encode(actionId),
+                new JSONObject().put("done", true));
+    }
+
+    /** Wake the API while the user reads the share sheet, so Save is fast. Fire and forget. */
+    static void warmUp() {
+        if (!secureBase(API)) return;
+        Thread ping = new Thread(() -> {
+            try {
+                HttpsURLConnection conn = (HttpsURLConnection) new URL(API + "/health").openConnection();
+                conn.setConnectTimeout(15_000);
+                conn.setReadTimeout(75_000);
+                conn.getResponseCode();
+                conn.disconnect();
+            } catch (IOException ignored) {
+                // Best effort only.
+            }
+        }, "reelsharing-warmup");
+        ping.setDaemon(true);
+        ping.start();
+    }
+
+    /** Idempotent authenticated call: refresh an expiring/rejected token once. */
+    private Response authorized(String method, String url, JSONObject body) throws Exception {
+        JSONObject session = session();
+        if (session.optLong("expires_at") <= System.currentTimeMillis() / 1000 + 30) {
+            session = refresh(session);
+        }
+        Response result = send(method, url, body, session.getString("access_token"), false);
+        if (result.status == 401) {
+            session = refresh(session);
+            result = send(method, url, body, session.getString("access_token"), false);
+        }
+        if (result.status == 401) {
+            signOut();
+            throw new SignInRequired();
+        }
+        if (result.status < 200 || result.status >= 300) {
+            throw new IOException("ReelSharing API error (HTTP " + result.status + ").");
+        }
+        return result;
+    }
+
     private JSONObject session() throws Exception {
         String saved = store.read(SESSION);
         if (saved == null) throw new SignInRequired();
@@ -197,12 +249,18 @@ final class ReelClient {
 
     private static Response post(String address, JSONObject payload, String bearer, boolean auth)
             throws IOException {
+        return send("POST", address, payload, bearer, auth);
+    }
+
+    private static Response send(String method, String address, JSONObject payload, String bearer, boolean auth)
+            throws IOException {
         HttpsURLConnection conn = (HttpsURLConnection) new URL(address).openConnection();
         try {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(15_000);
-            conn.setReadTimeout(60_000);
-            conn.setRequestMethod("POST");
+            // Render's free tier can take ~45s to wake up; give it room.
+            conn.setReadTimeout(75_000);
+            conn.setRequestMethod(method);
             conn.setRequestProperty("Accept", "application/json");
             if (auth) conn.setRequestProperty("apikey", BuildConfig.SUPABASE_KEY);
             if (bearer != null) conn.setRequestProperty("Authorization", "Bearer " + bearer);
@@ -220,7 +278,7 @@ final class ReelClient {
                     ByteArrayOutputStream out = new ByteArrayOutputStream();
                     byte[] buffer = new byte[4096];
                     for (int n; (n = in.read(buffer)) != -1; ) {
-                        if (out.size() + n > 65536) throw new IOException("Response too large");
+                        if (out.size() + n > 524_288) throw new IOException("Response too large");
                         out.write(buffer, 0, n);
                     }
                     body = new String(out.toByteArray(), StandardCharsets.UTF_8);

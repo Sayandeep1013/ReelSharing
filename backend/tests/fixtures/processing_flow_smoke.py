@@ -123,6 +123,13 @@ class FakeSupabase:
 
     def get_public_url(self, path): return "https://storage.invalid/" + quote(path)
 
+    def list(self, folder):
+        return [{"name": key.split("/", 1)[1]} for key in self.uploaded if key.startswith(folder + "/")]
+
+    def remove(self, paths):
+        for path in paths:
+            self.uploaded.pop(path, None)
+
 class ReelEndToEnd(unittest.TestCase):
     def setUp(self):
         self.db = FakeSupabase()
@@ -367,6 +374,15 @@ class ReelEndToEnd(unittest.TestCase):
         self.assertEqual(self.client.post(f"/notes/{nid}/opened", headers={"Authorization": "Bearer u2"}).status_code, 404)
         self.assertEqual(self.client.get(f"/notes/{nid}/related", headers=self.headers).json(), {"notes": []})
         self.assertEqual(len(self.db.tables["user_memory"]), 1)
+
+        # Deleting a save removes it everywhere: row, frames, stored images, and the recap.
+        self.db.uploaded[f"{nid}/frame_000.jpg"] = bytes([0xFF, 0xD8]) + b"x"
+        self.assertEqual(self.client.delete(f"/notes/{nid}", headers={"Authorization": "Bearer u2"}).status_code, 404)
+        self.assertEqual(self.client.delete(f"/notes/{nid}", headers=self.headers).json(), {"success": True})
+        self.assertFalse([n for n in self.db.tables["notes"] if n["id"] == nid])
+        self.assertFalse([k for k in self.db.uploaded if k.startswith(nid + "/")])
+        recap = self.client.get("/memory/recap", headers=self.headers).json()
+        self.assertFalse([a for a in recap["open_actions"] if a["note"]["id"] == nid])
 
     def test_auth_and_request_validation_before_queue(self):
         params = {"url":"https://www.instagram.com/reel/fixture3/"}

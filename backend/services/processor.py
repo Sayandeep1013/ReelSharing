@@ -207,6 +207,18 @@ async def _page_fallback(note_id: str, url: str, platform: str, work_dir: str, b
     return metadata, page["description"], frames
 
 
+def remove_note_files(note_id: str):
+    """Delete a note's frame images from storage (DB rows go by ON DELETE CASCADE)."""
+    try:
+        bucket = supabase.storage.from_("frames")
+        files = bucket.list(note_id) or []
+        paths = [f"{note_id}/{f['name']}" for f in files if isinstance(f, dict) and f.get("name")]
+        if paths:
+            bucket.remove(paths)
+    except Exception as e:  # never block the delete on storage cleanup
+        logger.warning("[%s] Couldn't remove stored frames: %s", note_id[:8], e)
+
+
 # Notes whose pipeline is running in this process. The stale-job sweep and retry
 # must never touch these, or two pipelines would write to the same note.
 _running: set[str] = set()

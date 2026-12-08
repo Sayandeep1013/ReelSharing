@@ -37,6 +37,29 @@ public final class NoteActivity extends Activity {
     private boolean openedSent;
     private boolean loading;
 
+    /** Ask, then delete a save; {@code after} runs on the UI thread once it's gone. */
+    static void confirmDelete(Activity activity, ReelClient client, String noteId, String title, Runnable after) {
+        new Sheet(activity).sticker("Delete", Sheet.SIGNAL)
+                .title("Delete this save?")
+                .message("“" + title + "” will be removed from your vault and your memory: its to-dos, "
+                        + "reminders and recap. This can't be undone.")
+                .primary("Delete", () -> ReelClient.IO.execute(() -> {
+                    try {
+                        client.deleteNote(noteId);
+                        activity.runOnUiThread(() -> {
+                            if (activity.isFinishing() || activity.isDestroyed()) return;
+                            Toast.makeText(activity, "Deleted", Toast.LENGTH_SHORT).show();
+                            after.run();
+                        });
+                    } catch (Exception e) {
+                        activity.runOnUiThread(() -> Toast.makeText(activity,
+                                "Couldn't delete it. Try again.", Toast.LENGTH_SHORT).show());
+                    }
+                }))
+                .secondary("Keep it", () -> { })
+                .create().show();
+    }
+
     static void open(Context context, String noteId) {
         if (noteId == null || noteId.isEmpty()) return;
         context.startActivity(new Intent(context, NoteActivity.class).putExtra(EXTRA_ID, noteId));
@@ -141,6 +164,7 @@ public final class NoteActivity extends Activity {
         if (Labels.inProgress(status)) {
             String detail = note.optString("status_message", "");
             screen.add(Sheet.spinner(this, detail.isEmpty() || "null".equals(detail) ? "Processing…" : detail), 24);
+            screen.add(deleteLink(), 24);
             handler.postDelayed(poll, POLL_MS);
         } else if ("failed".equals(status)) {
             addFailure();
@@ -194,6 +218,15 @@ public final class NoteActivity extends Activity {
             screen.add(Sheet.button(this, "Retry this link", true, v -> retry()), 24);
             screen.add(Sheet.button(this, "Open original", false, v -> Tabs.open(this, original)), 10);
         }
+        screen.add(deleteLink(), 18);
+    }
+
+    private View deleteLink() {
+        TextView delete = Sheet.text(this, "Delete this save", 14, Sheet.SIGNAL, Sheet.BOLD);
+        delete.setGravity(Gravity.CENTER);
+        delete.setPadding(0, Sheet.px(this, 12), 0, Sheet.px(this, 12));
+        delete.setOnClickListener(v -> confirmDelete(this, client, noteId, Labels.title(note), this::finish));
+        return delete;
     }
 
     private void addContent() {
@@ -241,6 +274,7 @@ public final class NoteActivity extends Activity {
         web.setPadding(0, Sheet.px(this, 14), 0, 0);
         web.setOnClickListener(v -> Tabs.open(this, ReelClient.WEB + "/note/" + noteId));
         screen.add(web, 14);
+        screen.add(deleteLink(), 6);
     }
 
     private void addTodos() {

@@ -1,4 +1,19 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Groq retires models without warning: llama-3.3-70b-versatile and the Llama vision
+# models were gone by Dec 2026, which made every summary fail. If an old ID is still
+# set (e.g. in the Render dashboard), quietly use its replacement.
+RETIRED_GROQ_MODELS = {
+    "llama-3.3-70b-versatile": "openai/gpt-oss-120b",
+    "llama-3.1-70b-versatile": "openai/gpt-oss-120b",
+    "llama3-70b-8192": "openai/gpt-oss-120b",
+    "llama-3.1-8b-instant": "openai/gpt-oss-20b",
+    "llama-3.2-11b-vision-preview": "qwen/qwen3.8-27b",
+    "llama-3.2-90b-vision-preview": "qwen/qwen3.8-27b",
+    "meta-llama/llama-4-scout-17b-16e-instruct": "qwen/qwen3.8-27b",
+    "meta-llama/llama-4-maverick-17b-128e-instruct": "qwen/qwen3.8-27b",
+}
 
 
 class Settings(BaseSettings):
@@ -11,7 +26,7 @@ class Settings(BaseSettings):
 
     # Groq — two separate keys as requested
     groq_text_api_key: str   # Whisper + LLM
-    groq_vision_api_key: str  # Llama 3.2 Vision
+    groq_vision_api_key: str  # vision model (frames)
 
     # Jina AI (embeddings)
     jina_api_key: str
@@ -25,9 +40,14 @@ class Settings(BaseSettings):
     max_key_frames: int = 10
 
     # Groq model names
-    groq_llm_model: str = "llama-3.3-70b-versatile"
-    groq_vision_model: str = "llama-3.2-11b-vision-preview"
+    groq_llm_model: str = "openai/gpt-oss-120b"
+    groq_vision_model: str = "qwen/qwen3.8-27b"
     groq_whisper_model: str = "whisper-large-v3-turbo"
+
+    @field_validator("groq_llm_model", "groq_vision_model")
+    @classmethod
+    def _replace_retired(cls, value: str) -> str:
+        return RETIRED_GROQ_MODELS.get(value.strip(), value.strip())
 
     # Frontend origin (for CORS)
     frontend_url: str = "http://localhost:3000"

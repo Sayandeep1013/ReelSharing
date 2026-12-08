@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- "Saved to your vault" after a share; the save happens in the background. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application android:allowBackup="false" android:label="ReelSharing"
         android:icon="@drawable/ic_share" android:usesCleartextTraffic="false">
         <!-- The full app. Keeps the MainActivity name so existing home-screen icons still work. -->
@@ -46,5 +48,8 @@
         <activity android:name=".InstallStatusActivity" android:exported="false"
             android:theme="@style/Theme.ReelSharing.Overlay"
             android:launchMode="singleTop" />
+        <!-- Sends a shared link to the vault after the share popup has closed. -->
+        <service android:name=".SaveJob" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
 </manifest>

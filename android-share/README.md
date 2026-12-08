@@ -2,7 +2,7 @@
 
 The ReelSharing Android app: your vault in your pocket, plus **Save to ReelSharing** in Android's Share menu. It uses the same Google account, vault and processing server as the [web app](https://reel-sharing.vercel.app). It does not run an Instagram bot or read your DMs.
 
-**Current version: 0.4.2.** [Download the latest signed APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest).
+**Current version: 0.4.3.** [Download the latest signed APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest).
 
 ![Vault, a save, the share popup and delete](../screenshots/readme/android-overview.png)
 
@@ -21,7 +21,7 @@ The ReelSharing Android app: your vault in your pocket, plus **Save to ReelShari
 
 1. Open ReelSharing once and sign in with the same Google account as your web vault. Sign-in opens in a browser tab and returns to the app when you're done.
 2. In Instagram, YouTube or Reddit, tap **Share** and choose the phone's system share sheet. If Instagram shows its own friends list first, use its **Share to…** option.
-3. Pick **Save to ReelSharing**, then tap **Save it** in the small popup. If you're signed out, finish Google sign-in first. You then return to the same link's popup, even if Android closed it in the meantime. The popup closes once the server accepts the link, and you stay in the app you were browsing.
+3. Pick **Save to ReelSharing**. You stay in the app you were browsing: a toast says it's saving, and the save runs in the background (`SaveJob`, a JobScheduler job that waits for a network and survives the API's cold start). A notification says **Saved to your vault**, or asks you to check the vault if the outcome is unknown. A failed save is never resent automatically, so a link can't be saved twice. On Android 13+ the first share asks once for notification permission. If you're signed out, the popup asks you to sign in first, then saves that same link.
 4. The save shows up in your vault as *Saving…* and fills in within a minute or two. "Queued" only means the server got the link, not that processing worked.
 
 Nothing gets saved without that tap, so other apps can't add things to your vault on their own. The app asks for no storage permission. It accepts links, not video files. Reddit text posts and pages with no video can still fail. When Instagram or YouTube block the server, the note is made from the post's caption and cover image and labelled that way. If a request times out, check your vault before sharing the link again.
@@ -45,7 +45,7 @@ The CI build intentionally does not include production settings. Install a confi
 
 ## Smoke test
 
-Open the app, sign in, then use **Share** in Instagram, YouTube, and Reddit with one public video each. Verify the share dialog identifies the correct host, the source app resumes after the queue acknowledgment, each share creates one note in the same logged-in vault, and a cancelled share creates no note. Also verify signed-out state, an invalid/non-link payload, cold start or unreachable API, and session renewal. First-share regression: sign out, share a video from another app, sign in once, and verify the original link's confirmation returns without sharing it a second time. Tap **Save it** once and check for a single note; cancelling should leave no note. Also test reopening ReelSharing between the browser callback and tapping **Save it**.
+Open the app, sign in, then use **Share** in Instagram, YouTube, and Reddit with one public video each. Verify the source app resumes at once, each share creates one note in the same logged-in vault, and the Saved notification arrives (also with the API asleep, and with the phone offline until it reconnects). Sharing the same link twice while it is still saving creates one note. Also verify signed-out state, an invalid/non-link payload, cold start or unreachable API, and session renewal. First-share regression: sign out, share a video from another app, sign in once, and verify the original link saves without sharing it a second time and creates a single note; cancelling sign-in should leave no note.
 
 In the vault, check the following. The recap and counts match the web dashboard. Ticking a to-do survives a refresh, and ticking the last one moves the save to Done. Retry on a failed save starts processing again. Delete (long-press, or the link at the bottom of a save) asks first, and the deleted save is gone from the list, the to-dos and the web vault. Use only videos you have permission to process.
 

@@ -28,12 +28,33 @@ powers **related saves** (`GET /notes/{id}/related`, SQL `related_notes`).
 Opening `/memory/recap` also backfills up to 25 older notes per visit (intent, actions,
 summary embedding) in the background.
 
+## Deleting a save
+
+`DELETE /notes/{id}` (owner only; it returns 404 for anyone else) deletes the `notes` row.
+`ON DELETE CASCADE` then removes `note_tags`, `note_frames` and `note_embeddings`, so the
+save leaves every layer: no to-dos, reminders, recap entries or related-save matches.
+Recaps are computed from `notes` on each request, so there's nothing cached to clear. The
+route also removes the frame images under `frames/{note_id}/` in Storage. Without that
+step they would stay publicly reachable. A Storage error is logged and doesn't block the
+delete. The web note page and the Android app (long-press in the list, or *Delete this
+save*) both call this route after asking for confirmation.
+
+## Clients
+
+Android sends `POST` instead of `PATCH` (Java's `HttpURLConnection` can't send `PATCH`),
+so `/notes/{id}/memory` accepts both. It loads the list with `GET /notes/?compact=true`,
+which skips transcripts and frame analysis. It also calls `GET /memory/recap?visit=true`
+only when the app opens, so the ↻ refresh and the 6-second polling don't move "your last visit".
+
 ## Evidence (`notes.evidence`)
 
 `video` (audio and frames), `captions` (YouTube captions), or `page`. Instagram and
 YouTube often block downloads from cloud servers. When that happens, the pipeline reads
 the public post page (caption, author, cover image) through Jina Reader and marks the
-note `page`. The UI then says the note was made from the caption and cover only. A
+note `page`. That fallback runs only on a platform block, such as a login wall, rate
+limit, 403/429, or a download that returns no file. A video longer than 3 minutes is
+refused outright, without the fallback. A video whose length the platform doesn't report
+is downloaded, then measured. The UI then says the note was made from the caption and cover only. A
 title alone is never enough to make a note.
 
 ## Database

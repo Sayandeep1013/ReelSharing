@@ -32,7 +32,9 @@ async def analyze_frame(frame_info: dict) -> dict:
 
     try:
         b64 = _encode_image(frame_info["path"])
-        response = _client.chat.completions.create(
+        # Sync SDK call → worker thread, so the API stays responsive while frames are analysed.
+        response = await asyncio.to_thread(
+            _client.chat.completions.create,
             model=settings.groq_vision_model,
             messages=[{
                 "role": "user",

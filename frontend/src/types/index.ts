@@ -41,6 +41,17 @@ export interface NoteTag {
   source: "ai" | "user";
 }
 
+export type Intent = "try" | "learn" | "buy" | "watch" | "visit" | "inspiration" | "reference" | "fun";
+export type UserState = "new" | "opened" | "done" | "archived";
+export type Evidence = "video" | "captions" | "page";
+
+export interface NextAction {
+  id: string;
+  text: string;
+  done: boolean;
+  source?: "ai" | "user";
+}
+
 export interface Note {
   id: string;
   user_id: string;
@@ -65,4 +76,58 @@ export interface Note {
   note_frames: NoteFrame[];
   created_at: string;
   updated_at: string;
+  // Memory layer
+  intent: Intent | null;
+  next_actions: NextAction[];
+  user_state: UserState;
+  last_opened_at: string | null;
+  open_count: number;
+  remind_at: string | null;
+  evidence: Evidence;
+}
+
+export interface MemoryCard {
+  id: string;
+  title: string;
+  category: string | null;
+  intent: Intent | null;
+  platform: string | null;
+  thumbnail_url: string | null;
+  status: NoteStatus;
+  user_state: UserState;
+  created_at: string;
+  remind_at: string | null;
+}
+
+export interface Recap {
+  since: string | null;
+  first_visit: boolean;
+  headline: string;
+  new_saves: MemoryCard[];
+  new_count: number;
+  open_actions: { note: MemoryCard; action: NextAction }[];
+  due_reminders: MemoryCard[];
+  resurface: MemoryCard[];
+  interests: {
+    recent_categories: { name: string; count: number }[];
+    top_tags: { name: string; count: number }[];
+    intents: { name: Intent; count: number }[];
+  };
+  totals: {
+    all: number; ready: number; unopened: number; open_actions: number;
+    completed: number; processing: number; failed: number;
+  };
+  backfilling: number;
+}
+
+export interface RelatedNote {
+  id: string;
+  title: string;
+  category: string | null;
+  intent: Intent | null;
+  platform: string | null;
+  thumbnail_url: string | null;
+  created_at: string;
+  user_state: UserState;
+  similarity: number;
 }

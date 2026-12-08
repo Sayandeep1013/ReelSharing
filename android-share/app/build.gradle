@@ -2,8 +2,8 @@ plugins {
     id 'com.android.application' version '8.9.2'
 }
 
-def configString = { name ->
-    def value = providers.gradleProperty(name).orElse(providers.environmentVariable(name)).getOrElse('')
+def configString = { name, fallback = '' ->
+    def value = providers.gradleProperty(name).orElse(providers.environmentVariable(name)).getOrElse(fallback)
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 }
 
@@ -14,11 +14,12 @@ android {
         applicationId 'dev.reelsharing.share'
         minSdk 23
         targetSdk 35
-        versionCode 3
-        versionName '0.2.0'
+        versionCode 4
+        versionName '0.3.0'
         buildConfigField 'String', 'SUPABASE_URL', configString('REELSHARING_SUPABASE_URL')
         buildConfigField 'String', 'SUPABASE_KEY', configString('REELSHARING_SUPABASE_KEY')
         buildConfigField 'String', 'API_URL', configString('REELSHARING_API_URL')
+        buildConfigField 'String', 'WEB_URL', configString('REELSHARING_WEB_URL', 'https://reel-sharing.vercel.app')
     }
     buildFeatures { buildConfig true }
     compileOptions {

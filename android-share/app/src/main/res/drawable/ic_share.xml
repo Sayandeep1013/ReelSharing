@@ -1,5 +1,12 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
-    <path android:fillColor="#32238D" android:pathData="M3,3h42v42h-42z" />
-    <path android:fillColor="#FFFFFF" android:pathData="M14,13h20v24l-10,-6l-10,6z" />
+    <!-- Electric violet tile -->
+    <path android:fillColor="#6B3BFF"
+        android:pathData="M13,3h22a10,10 0 0 1 10,10v22a10,10 0 0 1 -10,10h-22a10,10 0 0 1 -10,-10v-22a10,10 0 0 1 10,-10z" />
+    <!-- Lime bookmark with an ink outline -->
+    <path android:fillColor="#C8FF2E" android:strokeColor="#14121F" android:strokeWidth="2"
+        android:pathData="M15,12h18v24l-9,-5.5l-9,5.5z" />
+    <!-- Hot pink spark -->
+    <path android:fillColor="#FF3D7F" android:strokeColor="#14121F" android:strokeWidth="1.5"
+        android:pathData="M36,7.5a4.5,4.5 0 1 1 -0.01,0z" />
 </vector>

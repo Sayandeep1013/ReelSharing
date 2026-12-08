@@ -1,14 +1,16 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { User } from "@supabase/supabase-js";
 import { toast } from "sonner";
 import { Brain, Search, LogOut, Plus, X, Sparkles } from "lucide-react";
-import { createClient } from "@/lib/supabase/client";
-import { fetchNotes, semanticSearch, pingServer } from "@/lib/api";
-import { Note } from "@/types";
+import { fetchNotes, fetchRecap, semanticSearch, pingServer } from "@/lib/api";
+import { useAccessToken } from "@/lib/use-access-token";
+import { matchesState, type StateFilter } from "@/lib/memory";
+import { Note, Recap } from "@/types";
 import NoteCard from "./NoteCard";
 import SubmitVideo from "./SubmitVideo";
+import MemoryPanel from "./MemoryPanel";
 
 import { CATEGORIES, CONTENT_TYPES, getContentDetails, sortNotes, type SortOrder } from "@/lib/content-details";
 
@@ -17,9 +19,12 @@ interface Props {
 }
 
 export default function Dashboard({ user }: Props) {
-  const supabase = createClient();
-  const [token, setToken] = useState<string>("");
+  const { token, supabase } = useAccessToken();
   const [notes, setNotes] = useState<Note[]>([]);
+  const [recap, setRecap] = useState<Recap | null>(null);
+  const [stateFilter, setStateFilter] = useState<StateFilter>("active");
+  const statusById = useRef(new Map<string, string>());
+  const visitRecorded = useRef(false);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchMode, setSearchMode] = useState<"text" | "semantic">("text");
@@ -28,12 +33,22 @@ export default function Dashboard({ user }: Props) {
   const [contentType, setContentType] = useState("");
   const [sortOrder, setSortOrder] = useState<SortOrder>("default");
 
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (session?.access_token) setToken(session.access_token);
-    });
-    pingServer();
-  }, []);
+  useEffect(() => { pingServer(); }, []);
+
+  const loadRecap = useCallback(async () => {
+    if (!token) return;
+    try {
+      // Only the first load of this page counts as a visit. Later reloads (hourly token
+      // refresh, a note finishing) must not reset "since your last visit".
+      const visit = !visitRecorded.current;
+      setRecap(await fetchRecap(token, visit));
+      if (visit) visitRecorded.current = true;
+    } catch {
+      // The vault still works without the recap panel.
+    }
+  }, [token]);
+
+  useEffect(() => { loadRecap(); }, [loadRecap]);
 
   const loadNotes = useCallback(async () => {
     if (!token) return;
@@ -48,7 +63,9 @@ export default function Dashboard({ user }: Props) {
           category: selectedCategory || undefined,
         });
       }
-      setNotes(data.notes ?? []);
+      const loaded: Note[] = data.notes ?? [];
+      loaded.forEach((n) => statusById.current.set(n.id, n.status));
+      setNotes(loaded);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Failed to load notes");
     } finally {
@@ -64,20 +81,33 @@ export default function Dashboard({ user }: Props) {
     if (!token) return;
     const channel = supabase
       .channel("note_updates")
+      // Links shared from the phone app arrive as new rows: show them without a refresh.
       .on("postgres_changes", {
-        event: "UPDATE",
-        schema: "public",
-        table: "notes",
-        filter: `user_id=eq.${user.id}`,
+        event: "INSERT", schema: "public", table: "notes", filter: `user_id=eq.${user.id}`,
+      }, (payload) => {
+        const created = payload.new as Note;
+        statusById.current.set(created.id, created.status);
+        setNotes((prev) => prev.some((n) => n.id === created.id)
+          ? prev : [{ ...created, note_tags: [], note_frames: [] }, ...prev]);
+        toast(`New save: ${created.original_url ?? "video"}`);
+      })
+      .on("postgres_changes", {
+        event: "UPDATE", schema: "public", table: "notes", filter: `user_id=eq.${user.id}`,
       }, (payload) => {
         const updated = payload.new as Note;
-        setNotes((prev) => prev.map((n) => (n.id === updated.id ? { ...n, ...updated } : n)));
-        if (updated.status === "done") toast.success(`"${updated.title}" is ready!`);
+        const before = statusById.current.get(updated.id);
+        statusById.current.set(updated.id, updated.status);
+        // Realtime rows don't include joined tags/frames; keep the ones we have.
+        setNotes((prev) => prev.map((n) => (n.id === updated.id
+          ? { ...n, ...updated, note_tags: n.note_tags, note_frames: n.note_frames } : n)));
+        // Toast only on a status change, not when a note is opened or a to-do is ticked.
+        if (before === updated.status) return;
+        if (updated.status === "done") { toast.success(`"${updated.title}" is ready!`); loadRecap(); }
         else if (updated.status === "failed") toast.error(`Processing failed for "${updated.title}"`);
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [token, user.id]);
+  }, [token, user.id, supabase, loadRecap]);
 
   async function signOut() {
     await supabase.auth.signOut();
@@ -86,16 +116,19 @@ export default function Dashboard({ user }: Props) {
 
   function handleSubmitted() {
     loadNotes();
+    loadRecap();
     setShowSubmit(false);
   }
 
   const filteredNotes = notes.filter((note) =>
-    (!selectedCategory || note.category === selectedCategory)
+    matchesState(note, stateFilter)
+    && (!selectedCategory || note.category === selectedCategory)
     && (!contentType || (contentType === "unstructured"
       ? getContentDetails(note.metadata) === null
       : getContentDetails(note.metadata)?.type === contentType)));
   const visibleNotes = sortNotes(filteredNotes, sortOrder);
-  const hasFilters = Boolean(searchQuery || selectedCategory || contentType);
+  // Notes exist but none are visible → it's the filters (e.g. "Active" hides finished saves), not an empty vault.
+  const hasFilters = Boolean(searchQuery || selectedCategory || contentType) || notes.length > 0;
   const avatarUrl = user.user_metadata?.avatar_url;
   const name = user.user_metadata?.name || user.email;
 
@@ -154,6 +187,10 @@ export default function Dashboard({ user }: Props) {
           </div>
         )}
 
+        {recap && !searchQuery && (
+          <MemoryPanel token={token} recap={recap} onChanged={() => { loadRecap(); loadNotes(); }} />
+        )}
+
         {/* Search + filters */}
         <div className="flex flex-col sm:flex-row gap-2">
           <div className="relative flex-1">
@@ -191,6 +228,16 @@ export default function Dashboard({ user }: Props) {
               {CATEGORIES.map((c) => (
                 <option key={c} value={c}>{c}</option>
               ))}
+            </select>
+            <select aria-label="Progress" value={stateFilter}
+              onChange={(e) => setStateFilter(e.target.value as StateFilter)}
+              className="px-3 py-2 border-2 border-[#1C1C1C] bg-[#E8E4DC] text-[11px] font-black uppercase">
+              <option value="active">Active</option>
+              <option value="new">Not opened</option>
+              <option value="opened">In progress</option>
+              <option value="done">Done</option>
+              <option value="archived">Archived</option>
+              <option value="all">Everything</option>
             </select>
             <select aria-label="Content type" value={contentType}
               onChange={(e) => setContentType(e.target.value)}

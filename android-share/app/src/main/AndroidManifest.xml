@@ -4,14 +4,14 @@
     <application android:allowBackup="false" android:label="ReelSharing"
         android:icon="@drawable/ic_share" android:usesCleartextTraffic="false">
         <activity android:name=".MainActivity" android:exported="true"
-            android:theme="@android:style/Theme.Material.Light.Dialog.NoActionBar"
+            android:theme="@style/Theme.ReelSharing.Overlay"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:excludeFromRecents="true" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <intent-filter android:label="Save to ReelSharing">
+            <intent-filter android:label="Save to ReelSharing" android:icon="@drawable/ic_share">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
@@ -20,7 +20,7 @@
         </activity>
         <activity android:name=".AuthCallbackActivity" android:exported="true"
             android:configChanges="orientation|screenSize|keyboardHidden"
-            android:theme="@android:style/Theme.Material.Light.Dialog.NoActionBar"
+            android:theme="@style/Theme.ReelSharing.Overlay"
             android:excludeFromRecents="true" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -30,10 +30,10 @@
             </intent-filter>
         </activity>
         <activity android:name=".UpdateActivity" android:exported="false"
-            android:theme="@android:style/Theme.Material.Light.Dialog.NoActionBar"
+            android:theme="@style/Theme.ReelSharing.Overlay"
             android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".InstallStatusActivity" android:exported="false"
-            android:theme="@android:style/Theme.Material.Light.Dialog.NoActionBar"
+            android:theme="@style/Theme.ReelSharing.Overlay"
             android:launchMode="singleTop" />
     </application>
 </manifest>

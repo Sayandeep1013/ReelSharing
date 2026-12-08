@@ -2,20 +2,35 @@
 Main processing pipeline orchestrator.
 Called as a FastAPI BackgroundTask after a note is created.
 Streams status updates to Supabase so the frontend gets real-time feedback.
+
+Evidence levels (stored in notes.evidence):
+  video    – audio transcript + analysed key frames (download or upload)
+  captions – YouTube captions (no video download)
+  page     – post caption / description + cover image, used when the
+             platform blocks the server from fetching the video itself
 """
+import asyncio
 import os
 import time
 import logging
 import tempfile
 import shutil
 
+from PIL import Image
+
 from database import supabase
 from config import settings
 from services.content_details import DETAILS_KEY, media_duration
 from services.note_cover import choose_note_cover
-from services import downloader, extractor, transcriber, vision, embedder, summarizer, researcher, youtube
+from services.memory import STALE_JOB_AFTER, summary_chunk_text, utcnow
+from services import (
+    downloader, extractor, transcriber, vision, embedder, summarizer, researcher, youtube, page_reader,
+)
 
 logger = logging.getLogger(__name__)
+
+IN_PROGRESS = ("pending", "downloading", "extracting", "transcribing", "analyzing",
+               "embedding", "researching", "summarizing")
 
 
 def _update_note(note_id: str, **fields):
@@ -31,14 +46,12 @@ def _status(note_id: str, status: str, message: str):
 
 
 def _step(note_id: str, label: str):
-    """Return a context-manager-like dict for timing a pipeline step."""
     logger.info("[%s] ── STEP: %s", note_id[:8], label)
     return time.monotonic()
 
 
 def _step_done(note_id: str, label: str, t0: float):
-    elapsed = time.monotonic() - t0
-    logger.info("[%s] ✓  %s  (%.1fs)", note_id[:8], label, elapsed)
+    logger.info("[%s] ✓  %s  (%.1fs)", note_id[:8], label, time.monotonic() - t0)
 
 
 async def _upload_frame_to_storage(note_id: str, frame: dict) -> dict:
@@ -53,12 +66,8 @@ async def _upload_frame_to_storage(note_id: str, frame: dict) -> dict:
             file_options={"content-type": "image/jpeg", "upsert": "true"},
         )
         public_url = supabase.storage.from_("frames").get_public_url(storage_path)
-        logger.debug("[%s] Frame %s uploaded → %s", note_id[:8], frame["index"], public_url)
     except Exception as e:
-        logger.error(
-            "[%s] ✗ Frame upload FAILED (index=%s, path=%s): %s",
-            note_id[:8], frame["index"], path, e,
-        )
+        logger.error("[%s] ✗ Frame upload FAILED (index=%s, path=%s): %s", note_id[:8], frame["index"], path, e)
         public_url = None
     return {**frame, "storage_path": storage_path, "public_url": public_url}
 
@@ -86,40 +95,21 @@ async def _save_frames_to_db(note_id: str, frames: list[dict]):
 
 async def _save_embeddings_to_db(note_id: str, transcript: list[dict], frames: list[dict]):
     chunks, texts = [], []
-
     for seg in transcript:
         text = seg.get("text", "").strip()
         if text:
-            chunks.append({
-                "note_id": note_id,
-                "chunk_type": "transcript",
-                "chunk_text": text,
-                "timestamp_start": seg.get("start"),
-                "timestamp_end": seg.get("end"),
-            })
+            chunks.append({"note_id": note_id, "chunk_type": "transcript", "chunk_text": text,
+                           "timestamp_start": seg.get("start"), "timestamp_end": seg.get("end")})
             texts.append(text)
-
     for f in frames:
-        desc = f.get("description", "").strip()
+        desc = (f.get("description") or "").strip()
         if desc:
-            chunks.append({
-                "note_id": note_id,
-                "chunk_type": "frame_description",
-                "chunk_text": desc,
-                "timestamp_start": f.get("timestamp_seconds"),
-                "timestamp_end": None,
-            })
+            chunks.append({"note_id": note_id, "chunk_type": "frame_description", "chunk_text": desc,
+                           "timestamp_start": f.get("timestamp_seconds"), "timestamp_end": None})
             texts.append(desc)
-
-    logger.info("[%s] Embedding %d chunks (%d transcript, %d frames)",
-                note_id[:8], len(texts),
-                sum(1 for c in chunks if c["chunk_type"] == "transcript"),
-                sum(1 for c in chunks if c["chunk_type"] == "frame_description"))
-
     if not texts:
-        logger.warning("[%s] No embeddable text found — skipping Jina call", note_id[:8])
+        logger.warning("[%s] No embeddable transcript/frame text — skipping", note_id[:8])
         return
-
     try:
         embeddings = await embedder.get_embeddings(texts)
         rows = [{**chunk, "embedding": emb} for chunk, emb in zip(chunks, embeddings)]
@@ -130,214 +120,271 @@ async def _save_embeddings_to_db(note_id: str, transcript: list[dict], frames: l
         logger.error("[%s] ✗ Embedding pipeline FAILED: %s", note_id[:8], e)
 
 
+async def save_summary_embedding(note_id: str, note: dict):
+    """One note-level vector (title + summary + key points) for 'related saves' and search."""
+    text = summary_chunk_text(note)
+    if not text:
+        return
+    try:
+        [embedding] = await embedder.get_embeddings([text])
+        supabase.table("note_embeddings").delete().eq("note_id", note_id).eq("chunk_type", "summary").execute()
+        supabase.table("note_embeddings").insert({
+            "note_id": note_id, "chunk_type": "summary", "chunk_text": text,
+            "timestamp_start": None, "timestamp_end": None, "embedding": embedding,
+        }).execute()
+    except Exception as e:
+        logger.error("[%s] ✗ Summary embedding FAILED: %s", note_id[:8], e)
+
+
 async def _save_tags_to_db(note_id: str, ai_tags: list[str]):
-    rows = [{"note_id": note_id, "tag": tag.lower().strip(), "source": "ai"}
-            for tag in ai_tags if tag.strip()]
+    rows = [{"note_id": note_id, "tag": tag.lower().strip()[:60], "source": "ai"}
+            for tag in ai_tags if isinstance(tag, str) and tag.strip()]
     if rows:
         try:
             supabase.table("note_tags").upsert(rows, on_conflict="note_id,tag").execute()
-            logger.info("[%s] Saved %d AI tags", note_id[:8], len(rows))
         except Exception as e:
             logger.error("[%s] ✗ Tag insert FAILED: %s", note_id[:8], e)
 
 
+async def _analyze_video(note_id: str, video_path: str, work_dir: str) -> tuple[list[dict], list[dict]]:
+    """Audio transcript + analysed, stored key frames for a local video file."""
+    t = _step(note_id, "Extract audio + frames")
+    _status(note_id, "extracting", "Extracting audio and key frames...")
+    audio_path = await extractor.extract_audio(video_path, work_dir)
+    frames = await extractor.extract_frames(video_path, work_dir, max_frames=settings.max_key_frames)
+    _step_done(note_id, "Extract", t)
+
+    t = _step(note_id, "Whisper transcription")
+    _status(note_id, "transcribing", "Transcribing audio...")
+    transcript = await transcriber.transcribe(audio_path)
+    _step_done(note_id, "Transcription", t)
+
+    t = _step(note_id, f"Vision analysis ({len(frames)} frames)")
+    _status(note_id, "analyzing", f"Analyzing {len(frames)} key frames with AI vision...")
+    analyzed = await vision.analyze_frames(frames)
+    _step_done(note_id, "Vision analysis", t)
+
+    _status(note_id, "analyzing", "Uploading key frames to storage...")
+    uploaded = [await _upload_frame_to_storage(note_id, f) for f in analyzed]
+    await _save_frames_to_db(note_id, uploaded)
+    return transcript, uploaded
+
+
+def _to_jpeg(src: str, dst: str) -> bool:
+    try:
+        with Image.open(src) as img:
+            img.convert("RGB").save(dst, "JPEG", quality=88)
+        return True
+    except Exception as e:
+        logger.warning("Cover image could not be converted: %s", e)
+        return False
+
+
+async def _page_fallback(note_id: str, url: str, platform: str, work_dir: str, base: dict | None = None):
+    """
+    The platform blocked the video. Build the note from the public post caption and
+    cover image instead. Returns (metadata, page_text, frames) or None.
+    """
+    _status(note_id, "downloading", "Video is blocked for servers — reading the post caption instead...")
+    page = await page_reader.read_page(url, platform)
+    if not page:
+        return None
+    metadata = {**page}
+    if base:  # e.g. YouTube oEmbed: trust its title/author/thumbnail over the page's
+        metadata.update({k: v for k, v in base.items()
+                         if v and k in ("title", "uploader", "thumbnail", "webpage_url", "duration")})
+    _update_note(note_id, title=(metadata.get("title") or "")[:255],
+                 thumbnail_url=metadata.get("thumbnail", ""), metadata=metadata)
+
+    frames = []
+    raw, cover = os.path.join(work_dir, "cover.raw"), os.path.join(work_dir, "cover.jpg")
+    if await page_reader.download_image(metadata.get("thumbnail", ""), raw) and _to_jpeg(raw, cover):
+        _status(note_id, "analyzing", "Looking at the cover image...")
+        analyzed = await vision.analyze_frame({"index": 0, "timestamp_seconds": 0.0, "path": cover})
+        uploaded = await _upload_frame_to_storage(note_id, analyzed)
+        await _save_frames_to_db(note_id, [uploaded])
+        frames = [uploaded]
+    return metadata, page["description"], frames
+
+
+# Notes whose pipeline is running in this process. The stale-job sweep and retry
+# must never touch these, or two pipelines would write to the same note.
+_running: set[str] = set()
+
+
+def claim_retry(note_id: str, user_id: str) -> bool:
+    """
+    Atomically move a failed note back to pending. Returns False if it wasn't
+    failed (already retrying, double tap) or its pipeline is still alive here.
+    Derived rows are only cleared after the claim succeeds.
+    """
+    if note_id in _running:
+        return False
+    claimed = (
+        supabase.table("notes")
+        .update({"status": "pending", "status_message": "Queued for retry...", "error_message": None})
+        .eq("id", note_id).eq("user_id", user_id).eq("status", "failed").execute()
+    )
+    if not claimed.data:
+        return False
+    supabase.table("note_frames").delete().eq("note_id", note_id).execute()
+    supabase.table("note_embeddings").delete().eq("note_id", note_id).execute()
+    supabase.table("note_tags").delete().eq("note_id", note_id).eq("source", "ai").execute()
+    return True
+
+
+def sweep_stale_jobs(user_id: str | None = None) -> int:
+    """
+    Background tasks die with the process (Render restarts, deploys, free-tier
+    sleep). Notes left mid-pipeline would show 'processing' forever, so mark
+    them failed (retryable) once they've been silent for STALE_JOB_AFTER.
+    """
+    cutoff = (utcnow() - STALE_JOB_AFTER).isoformat()
+    try:
+        query = (supabase.table("notes").select("id")
+                 .in_("status", list(IN_PROGRESS)).lt("updated_at", cutoff))
+        if user_id:
+            query = query.eq("user_id", user_id)
+        stale = [row["id"] for row in (query.execute().data or []) if row["id"] not in _running]
+        if not stale:
+            return 0
+        result = (supabase.table("notes").update({
+            "status": "failed",
+            "status_message": "Interrupted",
+            "error_message": "Processing was interrupted (the server restarted). Tap Retry.",
+        }).in_("id", stale).in_("status", list(IN_PROGRESS)).execute())
+        count = len(result.data or [])
+        if count:
+            logger.warning("Marked %d interrupted note(s) as failed", count)
+        return count
+    except Exception as e:
+        logger.error("Stale job sweep failed: %s", e)
+        return 0
+
+
 async def run_pipeline(note_id: str, url: str = None, local_video_path: str = None):
-    """
-    Full processing pipeline. url XOR local_video_path must be provided.
-    """
+    """Full processing pipeline. url XOR local_video_path must be provided."""
     logger.info("=" * 60)
-    logger.info("[%s] PIPELINE START  url=%s  upload=%s",
-                note_id[:8], url or "-", local_video_path or "-")
+    logger.info("[%s] PIPELINE START  url=%s  upload=%s", note_id[:8], url or "-", local_video_path or "-")
 
     work_dir = tempfile.mkdtemp(prefix="reelsharing_")
     pipeline_start = time.monotonic()
+    _running.add(note_id)
 
     try:
-        # ── 1. Download / prepare ─────────────────────────────────────────
-        t = _step(note_id, "Download / prepare")
-        is_youtube = bool(url and downloader.get_platform_from_url(url) == "youtube")
+        transcript_segments: list[dict] = []
+        uploaded_frames: list[dict] = []
+        page_text = None
+        evidence = "video"
+        platform = downloader.get_platform_from_url(url) if url else "upload"
 
-        if is_youtube:
-            # YouTube path: fetch metadata + transcript via API, skip video download
+        # ── 1. Gather evidence ────────────────────────────────────────────
+        t = _step(note_id, "Gather evidence")
+        if platform == "youtube":
             _status(note_id, "downloading", "Fetching YouTube metadata...")
             video_id = youtube.extract_video_id(url)
             metadata = await youtube.get_metadata(url, video_id)
-            _step_done(note_id, "YouTube metadata", t)
-
-            _update_note(
-                note_id,
-                title=metadata.get("title", "")[:255],
-                thumbnail_url=metadata.get("thumbnail", ""),
-                metadata=metadata,
-            )
-
-            t = _step(note_id, "YouTube transcript")
+            _update_note(note_id, title=metadata.get("title", "")[:255],
+                         thumbnail_url=metadata.get("thumbnail", ""), metadata=metadata)
             _status(note_id, "transcribing", "Fetching YouTube captions...")
-            transcript_segments = youtube.get_transcript(video_id)
-            _step_done(note_id, "YouTube transcript", t)
-            logger.info("[%s] transcript: %d segments", note_id[:8], len(transcript_segments))
-
-            uploaded_frames = []
+            try:
+                transcript_segments = await asyncio.to_thread(youtube.get_transcript, video_id)
+                evidence = "captions"
+            except youtube.YouTubeCaptionsUnavailable:
+                fallback = await _page_fallback(note_id, url, platform, work_dir, base=metadata)
+                if not fallback:
+                    raise
+                metadata, page_text, uploaded_frames = fallback
+                evidence = "page"
 
         elif url:
-            # Non-YouTube URL: full yt-dlp download + extract + transcribe + vision
             _status(note_id, "downloading", "Fetching video from URL...")
-            video_path, metadata = await downloader.download_from_url(url, work_dir)
-            _step_done(note_id, "Download", t)
-            logger.info("[%s] Video path: %s  |  size: %.1f MB",
-                        note_id[:8], video_path, os.path.getsize(video_path) / 1_048_576)
-
-            _update_note(
-                note_id,
-                title=metadata.get("title", "")[:255],
-                thumbnail_url=metadata.get("thumbnail", ""),
-                metadata=metadata,
-            )
-
-            t = _step(note_id, "Extract audio + frames")
-            _status(note_id, "extracting", "Extracting audio and key frames...")
-            audio_path = await extractor.extract_audio(video_path, work_dir)
-            frames = await extractor.extract_frames(video_path, work_dir, max_frames=settings.max_key_frames)
-            _step_done(note_id, "Extract", t)
-            logger.info("[%s] audio: %s  |  frames: %d", note_id[:8], audio_path, len(frames))
-
-            t = _step(note_id, "Whisper transcription")
-            _status(note_id, "transcribing", "Transcribing audio...")
-            transcript_segments = await transcriber.transcribe(audio_path)
-            _step_done(note_id, "Transcription", t)
-            logger.info("[%s] transcript: %d segments", note_id[:8], len(transcript_segments))
-
-            t = _step(note_id, f"Vision analysis ({len(frames)} frames)")
-            _status(note_id, "analyzing", f"Analyzing {len(frames)} key frames with AI vision...")
-            analyzed_frames = await vision.analyze_frames(frames)
-            _step_done(note_id, "Vision analysis", t)
-
-            t = _step(note_id, "Frame upload to Supabase Storage")
-            _status(note_id, "analyzing", "Uploading key frames to storage...")
-            uploaded_frames = []
-            for f in analyzed_frames:
-                uf = await _upload_frame_to_storage(note_id, f)
-                uploaded_frames.append(uf)
-            await _save_frames_to_db(note_id, uploaded_frames)
-            _step_done(note_id, "Frame upload", t)
+            try:
+                video_path, metadata = await downloader.download_from_url(url, work_dir)
+            except Exception as download_error:
+                if not downloader.is_platform_block(download_error):
+                    raise  # too long, removed, unsupported: a real failure, not a block
+                logger.warning("[%s] Platform blocked the video download: %s", note_id[:8], download_error)
+                fallback = await _page_fallback(note_id, url, platform, work_dir)
+                if not fallback:
+                    raise
+                metadata, page_text, uploaded_frames = fallback
+                evidence = "page"
+                video_path = None
+            if video_path:
+                _update_note(note_id, title=metadata.get("title", "")[:255],
+                             thumbnail_url=metadata.get("thumbnail", ""), metadata=metadata)
+                transcript_segments, uploaded_frames = await _analyze_video(note_id, video_path, work_dir)
 
         else:
-            # Direct file upload
             _status(note_id, "downloading", "Preparing uploaded file...")
-            video_path = local_video_path
             metadata = {
-                "title": os.path.basename(video_path),
-                "platform": "upload",
-                "duration": None,
-                "description": "",
-                "thumbnail": "",
-                "tags": [],
-                "categories": [],
+                "title": os.path.basename(local_video_path), "platform": "upload",
+                "duration": await extractor.video_duration(local_video_path),
+                "description": "", "thumbnail": "", "tags": [], "categories": [],
             }
-            _step_done(note_id, "Upload prepare", t)
-            logger.info("[%s] Video path: %s  |  size: %.1f MB",
-                        note_id[:8], video_path, os.path.getsize(video_path) / 1_048_576)
+            _update_note(note_id, title=metadata["title"][:255], metadata=metadata)
+            transcript_segments, uploaded_frames = await _analyze_video(note_id, local_video_path, work_dir)
+        _step_done(note_id, f"Evidence ({evidence})", t)
 
-            _update_note(
-                note_id,
-                title=metadata.get("title", "")[:255],
-                thumbnail_url=metadata.get("thumbnail", ""),
-                metadata=metadata,
-            )
-
-            t = _step(note_id, "Extract audio + frames")
-            _status(note_id, "extracting", "Extracting audio and key frames...")
-            audio_path = await extractor.extract_audio(video_path, work_dir)
-            frames = await extractor.extract_frames(video_path, work_dir, max_frames=settings.max_key_frames)
-            _step_done(note_id, "Extract", t)
-            logger.info("[%s] audio: %s  |  frames: %d", note_id[:8], audio_path, len(frames))
-
-            t = _step(note_id, "Whisper transcription")
-            _status(note_id, "transcribing", "Transcribing audio...")
-            transcript_segments = await transcriber.transcribe(audio_path)
-            _step_done(note_id, "Transcription", t)
-            logger.info("[%s] transcript: %d segments", note_id[:8], len(transcript_segments))
-
-            t = _step(note_id, f"Vision analysis ({len(frames)} frames)")
-            _status(note_id, "analyzing", f"Analyzing {len(frames)} key frames with AI vision...")
-            analyzed_frames = await vision.analyze_frames(frames)
-            _step_done(note_id, "Vision analysis", t)
-
-            t = _step(note_id, "Frame upload to Supabase Storage")
-            _status(note_id, "analyzing", "Uploading key frames to storage...")
-            uploaded_frames = []
-            for f in analyzed_frames:
-                uf = await _upload_frame_to_storage(note_id, f)
-                uploaded_frames.append(uf)
-            await _save_frames_to_db(note_id, uploaded_frames)
-            _step_done(note_id, "Frame upload", t)
-
-        # ── 6. Embeddings ─────────────────────────────────────────────────
-        t = _step(note_id, "Jina embeddings (dual pipeline)")
+        # ── 2. Index transcript + frames for semantic search ──────────────
         _status(note_id, "embedding", "Indexing content for semantic search...")
         await _save_embeddings_to_db(note_id, transcript_segments, uploaded_frames)
-        _step_done(note_id, "Embeddings", t)
 
-        # ── 7. Research links ─────────────────────────────────────────────
-        t = _step(note_id, "Tavily research")
-        _status(note_id, "researching", "Finding related resources...")
-        resources = await researcher.find_resources(
-            title=metadata.get("title", ""),
-            summary="",
-            category="",
-        )
-        _step_done(note_id, "Research", t)
-        logger.info("[%s] resources found: %d", note_id[:8], len(resources))
-
-        # ── 8. LLM summary ────────────────────────────────────────────────
+        # ── 3. Summary, intent and next actions ───────────────────────────
         t = _step(note_id, "Groq LLM summarization")
-        _status(note_id, "summarizing", "Generating AI summary and insights...")
+        _status(note_id, "summarizing", "Generating AI summary and next steps...")
         structured = await summarizer.generate_structured_note(
-            metadata=metadata,
-            transcript=transcript_segments,
-            frames=uploaded_frames,
+            metadata=metadata, transcript=transcript_segments, frames=uploaded_frames, page_text=page_text,
         )
         _step_done(note_id, "Summarization", t)
 
-        # ── 9. Persist everything ─────────────────────────────────────────
+        # ── 4. Related resources — after the summary, so the search has real context
+        _status(note_id, "researching", "Finding related resources...")
+        resources = await researcher.find_resources(
+            title=structured.get("title") or metadata.get("title", ""),
+            summary=structured.get("summary", ""),
+            category=structured.get("category", ""),
+        )
+
+        # ── 5. Persist ────────────────────────────────────────────────────
         await _save_tags_to_db(note_id, structured.get("suggested_tags", []))
         content_details = structured.get("content_details")
         if content_details:
             metadata = {**metadata, DETAILS_KEY: content_details}
+        final = {
+            "title": (structured.get("title") or metadata.get("title", ""))[:255],
+            "category": structured.get("category", "Other"),
+            "summary": structured.get("summary", ""),
+            "key_points": structured.get("key_points", []),
+        }
         _update_note(
             note_id,
             status="done",
             status_message="Ready",
+            evidence=evidence,
             metadata=metadata,
             duration_seconds=media_duration(metadata),
             thumbnail_url=choose_note_cover(metadata.get("thumbnail"), uploaded_frames),
-            title=structured.get("title", metadata.get("title", ""))[:255],
-            category=structured.get("category", "Other"),
-            summary=structured.get("summary", ""),
-            key_points=structured.get("key_points", []),
             important_moments=structured.get("important_moments", []),
             visible_text=structured.get("visible_text", []),
-            transcript=[
-                {"start": s["start"], "end": s["end"], "text": s["text"]}
-                for s in transcript_segments
-            ],
+            transcript=[{"start": s["start"], "end": s["end"], "text": s["text"]} for s in transcript_segments],
             resources=resources,
             review_questions=structured.get("review_questions", []),
+            intent=structured.get("intent"),
+            next_actions=structured.get("next_actions", []),
+            **final,
         )
+        await save_summary_embedding(note_id, final)
 
-        total = time.monotonic() - pipeline_start
-        logger.info("[%s] ✓✓ PIPELINE COMPLETE in %.1fs", note_id[:8], total)
-        logger.info("=" * 60)
+        logger.info("[%s] ✓✓ PIPELINE COMPLETE in %.1fs (evidence=%s)",
+                    note_id[:8], time.monotonic() - pipeline_start, evidence)
 
     except Exception as e:
         logger.exception("[%s] ✗✗ PIPELINE FAILED: %s", note_id[:8], e)
-        _update_note(
-            note_id,
-            status="failed",
-            status_message="Processing failed",
-            error_message=str(e),
-        )
+        _update_note(note_id, status="failed", status_message="Processing failed", error_message=str(e)[:2000])
 
     finally:
+        _running.discard(note_id)
         shutil.rmtree(work_dir, ignore_errors=True)
-        logger.info("[%s] Work dir cleaned up", note_id[:8])
+        logger.info("=" * 60)

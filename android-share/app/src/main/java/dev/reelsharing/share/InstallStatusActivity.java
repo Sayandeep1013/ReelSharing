@@ -1,7 +1,7 @@
 package dev.reelsharing.share;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
 import android.os.Build;
@@ -50,8 +50,9 @@ public final class InstallStatusActivity extends Activity {
     }
 
     private void show(String text) {
-        new AlertDialog.Builder(this).setTitle("ReelSharing update").setMessage(text)
-                .setPositiveButton("Close", (d, w) -> finish())
-                .setOnCancelListener(d -> finish()).show();
+        Dialog dialog = new Sheet(this).sticker("Updates", Sheet.SUN).title("ReelSharing update").message(text)
+                .primary("Close", this::finish).create();
+        dialog.setOnCancelListener(d -> finish());
+        dialog.show();
     }
 }

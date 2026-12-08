@@ -1,10 +1,12 @@
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from config import settings
-from routes import notes, process
+from routes import memory, notes, process
+from services.processor import sweep_stale_jobs
 
 # ── Logging setup ──────────────────────────────────────────
 # All modules use logging.getLogger(__name__).
@@ -16,7 +18,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="ReelSharing API", version="1.0.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Jobs running when the previous process stopped can never finish: fail them (retryable).
+    sweep_stale_jobs()
+    yield
+
+
+app = FastAPI(title="ReelSharing API", version="1.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -28,6 +37,7 @@ app.add_middleware(
 
 app.include_router(notes.router)
 app.include_router(process.router)
+app.include_router(memory.router)
 
 
 @app.get("/health")

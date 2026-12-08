@@ -1,7 +1,7 @@
 package dev.reelsharing.share;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
@@ -9,7 +9,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.Settings;
-import android.widget.TextView;
 import java.io.File;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -19,7 +18,7 @@ public final class UpdateActivity extends Activity {
     private ReleaseUpdates.Candidate candidate;
     private boolean awaitingPermission;
     private boolean running;
-    private AlertDialog dialog;
+    private Dialog dialog;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -44,12 +43,12 @@ public final class UpdateActivity extends Activity {
                         show("No newer stable Android release", "You're on version " + BuildConfig.VERSION_NAME + ".");
                         return;
                     }
-                    display(new AlertDialog.Builder(this)
-                            .setTitle("ReelSharing " + result.tag.version + " is available")
-                            .setMessage("Download the signed update from ReelSharing's GitHub release. "
+                    display(new Sheet(this).sticker("Fresh drop", Sheet.LIME)
+                            .title("ReelSharing " + result.tag.version + " is here")
+                            .message("Download the signed update from ReelSharing's GitHub release. "
                                     + "Android will ask before installing it.")
-                            .setPositiveButton("Download and install", (d, w) -> requestInstall())
-                            .setNegativeButton("Not now", (d, w) -> finish()));
+                            .primary("Download and install", this::requestInstall)
+                            .secondary("Not now", this::finish));
                 });
             } catch (Exception error) {
                 ui(() -> retry("Couldn't check for updates", reason(error), this::check));
@@ -64,12 +63,12 @@ public final class UpdateActivity extends Activity {
             return;
         }
         if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
-            display(new AlertDialog.Builder(this)
-                    .setTitle("Allow ReelSharing to install its update")
-                    .setMessage("Android requires one-time permission for this app. "
+            display(new Sheet(this).sticker("One-time permission", Sheet.SUN)
+                    .title("Let ReelSharing install its update")
+                    .message("Android requires one-time permission for this app. "
                             + "Even after granting it, you still approve the installation.")
-                    .setPositiveButton("Open Android settings", (d, w) -> grantInstallPermission())
-                    .setNegativeButton("Not now", (d, w) -> finish()));
+                    .primary("Open Android settings", this::grantInstallPermission)
+                    .secondary("Not now", this::finish));
             return;
         }
         download(candidate);
@@ -125,30 +124,26 @@ public final class UpdateActivity extends Activity {
 
     private void progress(String label) {
         running = true;
-        TextView view = new TextView(this);
-        int padding = (int) (24 * getResources().getDisplayMetrics().density);
-        view.setPadding(padding, padding, padding, padding);
-        view.setText(label);
-        display(new AlertDialog.Builder(this).setView(view).setCancelable(false));
+        display(new Sheet(this).view(Sheet.spinner(this, label)).cancelable(false));
     }
 
     private void show(String title, String message) {
         running = false;
-        display(new AlertDialog.Builder(this).setTitle(title).setMessage(message)
-                .setPositiveButton("Close", (d, w) -> finish()));
+        display(new Sheet(this).sticker("Updates", Sheet.LIME).title(title).message(message)
+                .primary("Close", this::finish));
     }
 
     private void retry(String title, String message, Runnable action) {
         running = false;
-        display(new AlertDialog.Builder(this).setTitle(title)
-                .setMessage(message == null ? "Check your connection and try again." : message)
-                .setPositiveButton("Try again", (d, w) -> action.run())
-                .setNegativeButton("Close", (d, w) -> finish()));
+        display(new Sheet(this).sticker("Updates", Sheet.SUN).title(title)
+                .message(message == null ? "Check your connection and try again." : message)
+                .primary("Try again", action)
+                .secondary("Close", this::finish));
     }
 
-    private void display(AlertDialog.Builder builder) {
+    private void display(Sheet sheet) {
         if (dialog != null) dialog.dismiss();
-        dialog = builder.create();
+        dialog = sheet.create();
         dialog.setOnCancelListener(d -> finish());
         dialog.show();
     }

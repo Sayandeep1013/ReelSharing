@@ -1,5 +1,10 @@
 # ReelSharing for Android: Save from Share
 
+> **0.3.0:** new vibrant, minimal look (bottom sheets over the app you're in). Opening the
+> app from the launcher shows your memory: what's new since your last visit and your open
+> to-dos, which you can tick off right there. It wakes the server while you read the share
+> sheet, so Save is quick even after the backend has been asleep.
+
 This optional companion app adds **Save to ReelSharing** to Android's system Share menu. It uses the existing ReelSharing account, vault, and FastAPI processing endpoint. It does not run an Instagram bot or receive Instagram DMs.
 
 1. Open ReelSharing once and sign in with the same Google account as your web vault.

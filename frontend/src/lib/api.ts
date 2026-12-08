@@ -1,3 +1,5 @@
+import type { NextAction, Recap, RelatedNote, UserState } from "@/types";
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 async function authFetch(
@@ -97,4 +99,47 @@ export async function semanticSearch(token: string, query: string) {
 
 export async function addContentDetails(token: string, noteId: string) {
   return authFetch(`/notes/${noteId}/content-details`, token, { method: "POST" });
+}
+
+// ── Processing recovery ─────────────────────────────────────────────────────
+export async function retryNote(token: string, noteId: string) {
+  return authFetch(`/notes/${noteId}/retry`, token, { method: "POST" });
+}
+
+// ── Memory layer ────────────────────────────────────────────────────────────
+export async function fetchRecap(token: string): Promise<Recap> {
+  return authFetch(`/memory/recap`, token);
+}
+
+export async function markOpened(token: string, noteId: string) {
+  return authFetch(`/notes/${noteId}/opened`, token, { method: "POST" });
+}
+
+export async function updateMemory(
+  token: string,
+  noteId: string,
+  fields: { user_state?: UserState; remind_at?: string | null }
+): Promise<{ user_state: UserState; remind_at: string | null }> {
+  return authFetch(`/notes/${noteId}/memory`, token, { method: "PATCH", body: JSON.stringify(fields) });
+}
+
+export async function addAction(token: string, noteId: string, text: string): Promise<{ next_actions: NextAction[] }> {
+  return authFetch(`/notes/${noteId}/actions`, token, { method: "POST", body: JSON.stringify({ text }) });
+}
+
+export async function updateAction(
+  token: string,
+  noteId: string,
+  actionId: string,
+  fields: { done?: boolean; text?: string }
+): Promise<{ next_actions: NextAction[]; user_state: UserState }> {
+  return authFetch(`/notes/${noteId}/actions/${actionId}`, token, { method: "PATCH", body: JSON.stringify(fields) });
+}
+
+export async function deleteAction(token: string, noteId: string, actionId: string): Promise<{ next_actions: NextAction[] }> {
+  return authFetch(`/notes/${noteId}/actions/${actionId}`, token, { method: "DELETE" });
+}
+
+export async function fetchRelated(token: string, noteId: string): Promise<{ notes: RelatedNote[] }> {
+  return authFetch(`/notes/${noteId}/related`, token);
 }

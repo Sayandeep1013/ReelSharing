@@ -1,12 +1,14 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { User } from "@supabase/supabase-js";
 import { toast } from "sonner";
 import { ArrowLeft, Brain, ExternalLink, ChevronDown, ChevronUp, Loader2, Trash2, RefreshCw } from "lucide-react";
-import { createClient } from "@/lib/supabase/client";
-import { fetchNote, deleteNote, updateCategory, addContentDetails } from "@/lib/api";
+import { fetchNote, deleteNote, updateCategory, addContentDetails, markOpened, retryNote } from "@/lib/api";
+import { useAccessToken } from "@/lib/use-access-token";
+import { EVIDENCE_NOTES } from "@/lib/memory";
+import NoteMemory from "./NoteMemory";
 import { Note } from "@/types";
 import JobStatusBadge from "./JobStatusBadge";
 import NoteCover, { coverCandidates } from "./NoteCover";
@@ -46,25 +48,29 @@ interface Props {
 }
 
 export default function NoteDetailPage({ noteId, user }: Props) {
-  const supabase = createClient();
+  const { token, supabase } = useAccessToken();
   const router = useRouter();
-  const [token, setToken] = useState("");
+  const openedOnce = useRef(false);
+  const lastStatus = useRef<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const [note, setNote] = useState<Note | null>(null);
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
   const [enriching, setEnriching] = useState(false);
 
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (session?.access_token) setToken(session.access_token);
-    });
-  }, []);
-
   const loadNote = useCallback(async () => {
     if (!token) return;
     try {
       const data = await fetchNote(token, noteId);
+      lastStatus.current = data.status;
       setNote(data);
+      // Opening a note feeds the memory layer ("never opened" resurfacing).
+      if (!openedOnce.current && data.status === "done") {
+        openedOnce.current = true;
+        markOpened(token, noteId)
+          .then((r) => setNote((prev) => (prev ? { ...prev, ...r } : prev)))
+          .catch(() => { openedOnce.current = false; });
+      }
     } catch {
       toast.error("Failed to load note");
     } finally {
@@ -82,12 +88,29 @@ export default function NoteDetailPage({ noteId, user }: Props) {
         event: "UPDATE", schema: "public", table: "notes", filter: `id=eq.${noteId}`,
       }, (payload) => {
         const updated = payload.new as Note;
-        if (updated.status === "done") { loadNote(); toast.success("Processing complete!"); }
-        else setNote((prev) => (prev ? { ...prev, ...updated } : null));
+        const before = lastStatus.current;
+        lastStatus.current = updated.status;
+        if (updated.status === "done" && before !== "done") { loadNote(); toast.success("Processing complete!"); }
+        else setNote((prev) => (prev
+          ? { ...prev, ...updated, note_tags: prev.note_tags, note_frames: prev.note_frames } : null));
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [token, noteId, loadNote]);
+  }, [token, noteId, loadNote, supabase]);
+
+  async function handleRetry() {
+    if (!token || retrying) return;
+    setRetrying(true);
+    try {
+      await retryNote(token, noteId);
+      setNote((prev) => (prev ? { ...prev, status: "pending", status_message: "Queued for retry...", error_message: null } : prev));
+      toast.success("Retrying — you can leave this page");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Retry failed");
+    } finally {
+      setRetrying(false);
+    }
+  }
 
   async function handleDelete() {
     if (!confirm("Delete this note? This cannot be undone.")) return;
@@ -261,6 +284,18 @@ export default function NoteDetailPage({ noteId, user }: Props) {
           <div className="p-4 border-2 border-red-600 bg-red-50 text-red-700 text-sm space-y-1">
             <p><strong className="font-black uppercase tracking-wider">Processing failed: </strong>{failure.reason}</p>
             <p>{failure.nextStep}</p>
+            {note.original_url && (
+              <button type="button" onClick={handleRetry} disabled={retrying || !token}
+                className="mt-2 px-3 py-1.5 text-[11px] font-black uppercase tracking-wider bg-[#E85234] text-white border-2 border-[#1C1C1C] shadow-[3px_3px_0px_#1C1C1C] disabled:opacity-50">
+                {retrying ? "Retrying…" : "Retry this link"}
+              </button>
+            )}
+          </div>
+        )}
+
+        {note.status === "done" && EVIDENCE_NOTES[note.evidence ?? "video"] && (
+          <div className="p-3 border-2 border-dashed border-[#1C1C1C] bg-[#FFF6CC] text-xs text-[#1C1C1C]">
+            {EVIDENCE_NOTES[note.evidence ?? "video"]}
           </div>
         )}
 
@@ -278,6 +313,9 @@ export default function NoteDetailPage({ noteId, user }: Props) {
             </div>
           )}
         </div>
+
+        <NoteMemory token={token} note={note}
+          onChange={(fields) => setNote((prev) => (prev ? { ...prev, ...fields } : prev))} />
 
         {details ? (
           <Section title={`Structured details · ${CONTENT_TYPES[details.type]}`}>

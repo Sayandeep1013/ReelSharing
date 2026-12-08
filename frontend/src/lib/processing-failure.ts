@@ -4,6 +4,12 @@ const uploadAlternative = "If you have a copy you’re allowed to upload, choose
 
 export function processingFailure(platform: string, diagnostic: string | null): Failure {
   const detail = diagnostic?.toLowerCase() ?? "";
+  if (/interrupted/.test(detail)) {
+    return { reason: "Processing was interrupted because the server restarted.", nextStep: "Tap Retry this link. Nothing was lost." };
+  }
+  if (/ai summary step failed/.test(detail)) {
+    return { reason: "The AI summary service didn’t respond.", nextStep: "Wait a minute, then tap Retry this link." };
+  }
   if (platform === "youtube" && /bot/.test(detail) && /confirm|sign.?in/.test(detail)) {
     return { reason: "YouTube blocked the automated fetch. The video was not downloaded.", nextStep: uploadAlternative };
   }
@@ -11,10 +17,10 @@ export function processingFailure(platform: string, diagnostic: string | null): 
     return { reason: "YouTube blocked automated caption access. No note was generated.", nextStep: uploadAlternative };
   }
   if (platform === "youtube" && /captions|english captions/.test(detail)) {
-    return { reason: "ReelSharing couldn’t get usable YouTube captions, so it didn’t generate a note from the title alone.", nextStep: uploadAlternative };
+    return { reason: "ReelSharing couldn’t get YouTube captions or a usable description, so it didn’t generate a note from the title alone.", nextStep: uploadAlternative };
   }
   if (platform === "instagram" && /log.?in|sign.?in|private|cookies|authentication/.test(detail)) {
-    return { reason: "Instagram required access the server doesn’t have. The reel was not downloaded.", nextStep: uploadAlternative };
+    return { reason: "Instagram blocked the server, and the post’s caption couldn’t be read either (it may be private).", nextStep: "Tap Retry this link later, or upload a copy you’re allowed to use." };
   }
   if (/private (video|media)|members.only/.test(detail) && platform !== "upload") {
     return { reason: "The video isn’t available to ReelSharing.", nextStep: uploadAlternative };

@@ -10,6 +10,12 @@ export function processingFailure(platform: string, diagnostic: string | null): 
   if (/ai summary step failed/.test(detail)) {
     return { reason: "The AI summary service didn’t respond.", nextStep: "Wait a minute, then tap Retry this link." };
   }
+  if (/longer than the 3-minute/.test(detail)) {
+    return { reason: "This video is longer than the 3-minute limit.", nextStep: uploadAlternative };
+  }
+  if (/did not produce a video|returned no video/.test(detail)) {
+    return { reason: "The platform didn’t hand over the video.", nextStep: "Tap Retry this link: ReelSharing now reads the post’s caption instead." };
+  }
   if (platform === "youtube" && /bot/.test(detail) && /confirm|sign.?in/.test(detail)) {
     return { reason: "YouTube blocked the automated fetch. The video was not downloaded.", nextStep: uploadAlternative };
   }

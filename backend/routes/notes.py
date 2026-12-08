@@ -13,7 +13,7 @@ from services.embedder import get_query_embedding
 from services import summarizer
 from services.content_details import CATEGORIES, DETAILS_KEY, media_duration
 from services.memory import USER_STATES, new_action, utcnow
-from services.processor import claim_retry, run_pipeline, sweep_stale_jobs
+from services.processor import claim_retry, remove_note_files, run_pipeline, sweep_stale_jobs
 
 MAX_ACTIONS_PER_NOTE = 12
 
@@ -214,7 +214,10 @@ async def delete_note(note_id: str, authorization: str = Header(...)):
     if not check.data:
         raise HTTPException(status_code=404, detail="Note not found")
 
-    supabase.table("notes").delete().eq("id", note_id).execute()
+    # Frames, transcript vectors, tags (and so every memory-layer trace: recap, to-dos,
+    # related saves) are removed by ON DELETE CASCADE; the frame images need a manual sweep.
+    supabase.table("notes").delete().eq("id", note_id).eq("user_id", user_id).execute()
+    remove_note_files(note_id)
     return {"success": True}
 
 

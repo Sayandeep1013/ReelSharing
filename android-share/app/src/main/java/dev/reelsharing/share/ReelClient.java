@@ -218,6 +218,11 @@ final class ReelClient {
                 new JSONObject().put("text", text)).body);
     }
 
+    /** Delete a save everywhere: the note, its frames and every memory-layer trace. */
+    synchronized void deleteNote(String noteId) throws Exception {
+        authorized("DELETE", API + "/notes/" + Uri.encode(noteId), null);
+    }
+
     synchronized void retry(String noteId) throws Exception {
         authorized("POST", API + "/notes/" + Uri.encode(noteId) + "/retry", null);
     }

@@ -312,6 +312,9 @@ public final class MainActivity extends Activity {
             return;
         }
         screen.add(list, 14);
+        TextView hint = Sheet.text(this, "Long-press a save to delete it", 11, Sheet.MUTED, Sheet.MONO);
+        hint.setGravity(Gravity.CENTER);
+        screen.add(hint, 12);
     }
 
     /** One save: a framed cover like a film negative, then words. */
@@ -322,6 +325,10 @@ public final class MainActivity extends Activity {
         row.setPadding(Sheet.px(this, 10), Sheet.px(this, 10), Sheet.px(this, 12), Sheet.px(this, 10));
         row.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(this, 14), 0, 0));
         row.setOnClickListener(v -> NoteActivity.open(this, id));
+        row.setOnLongClickListener(v -> {
+            NoteActivity.confirmDelete(this, client, id, Labels.title(note), () -> load(false, false));
+            return true;
+        });
 
         FrameLayout frame = new FrameLayout(this);
         frame.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(this, 6), Sheet.px(this, 1), Sheet.LINE));

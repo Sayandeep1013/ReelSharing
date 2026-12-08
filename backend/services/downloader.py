@@ -17,12 +17,18 @@ class VideoTooLong(ValueError):
     """Skipped by the duration filter: a real limit, not a platform block."""
 
 
+class NoVideoReturned(RuntimeError):
+    """yt-dlp finished without a file: metadata only, no video (a soft block)."""
+
+
 _BLOCK_SIGNALS = ("login", "log in", "sign in", "rate-limit", "rate limit", "rate_limit", "blocked",
                   "403", "429", "cookies", "not a bot", "too many requests", "forbidden")
 
 
 def is_platform_block(exc: Exception) -> bool:
     """True when the platform refused the server (login wall, rate limit, bot check)."""
+    if isinstance(exc, NoVideoReturned):
+        return True
     if isinstance(exc, (VideoTooLong, FileNotFoundError)):
         return False
     text = str(exc).lower()
@@ -60,7 +66,10 @@ def _download_sync(url: str, output_dir: str) -> tuple[str, dict]:
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "match_filter": yt_dlp.utils.match_filter_func("duration <= 180"),
+        # "<=?" lets videos with no reported duration through. Plain "<=" silently
+        # skipped them (Instagram often omits duration when it limits a server),
+        # which looked like a mystery failure. Unknown lengths are measured below.
+        "match_filter": yt_dlp.utils.match_filter_func("duration <=? 180"),
         "extractor_args": {
             "youtube": {
                 # tv_embedded and android clients bypass YouTube's bot detection on server IPs
@@ -99,7 +108,18 @@ def _download_sync(url: str, output_dir: str) -> tuple[str, dict]:
         if (info.get("duration") or 0) > 180:
             raise VideoTooLong("This video is longer than the 3-minute limit. Upload a shorter clip instead.")
         logger.error("yt-dlp completed but no output file found in %s", output_dir)
-        raise FileNotFoundError("yt-dlp did not produce a video file")
+        # Nothing downloaded and no error: the platform served metadata without the
+        # video. Treat it as a block so the caption fallback can still save the post.
+        raise NoVideoReturned("The platform returned no video file for this link")
+
+    if not info.get("duration"):
+        from services.extractor import _video_duration_sync  # local import: no cycle at load
+        measured = _video_duration_sync(video_path)
+        if measured:
+            info["duration"] = measured
+            if measured > 185:  # small slack for container rounding
+                os.remove(video_path)
+                raise VideoTooLong("This video is longer than the 3-minute limit. Upload a shorter clip instead.")
 
     file_size_mb = os.path.getsize(video_path) / 1_048_576
     duration = info.get("duration", 0)

@@ -34,6 +34,10 @@ final class Screen {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // Solid strip behind the status bar so the list doesn't scroll under the clock.
+        View scrim = new View(activity);
+        scrim.setBackgroundColor(Sheet.BG);
+        root.addView(scrim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, Gravity.TOP));
         // Android 15+ draws apps edge to edge: pad the content clear of status/nav bars.
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             int top;
@@ -47,6 +51,11 @@ final class Screen {
                 bottom = legacyBottom(insets);
             }
             column.setPadding(side, top + Sheet.px(activity, 12), side, bottom + Sheet.px(activity, 28));
+            ViewGroup.LayoutParams strip = scrim.getLayoutParams();
+            if (strip.height != top) {
+                strip.height = top;
+                scrim.setLayoutParams(strip);
+            }
             return insets;
         });
         activity.setContentView(root);

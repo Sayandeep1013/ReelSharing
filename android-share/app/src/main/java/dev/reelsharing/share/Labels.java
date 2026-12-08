@@ -80,6 +80,65 @@ final class Labels {
         return open;
     }
 
+    /** reel / short / video / post, from the link (for placeholder titles). */
+    static String kind(JSONObject note) {
+        String url = note.optString("original_url", "").toLowerCase(Locale.ROOT);
+        if (url.contains("/reel")) return "reel";
+        if (url.contains("/shorts/")) return "short";
+        if (url.contains("youtube.com") || url.contains("youtu.be") || url.contains("tiktok.com")) return "video";
+        if (url.contains("/p/") || url.contains("reddit.com")) return "post";
+        return "upload".equals(note.optString("platform")) ? "video" : "link";
+    }
+
+    /** The note's title, or an honest placeholder while it's processing or after it failed. */
+    static String title(JSONObject note) {
+        String title = note.optString("title", "").trim();
+        boolean placeholder = title.isEmpty() || "null".equals(title) || title.startsWith("Processing");
+        if (!placeholder) return title;
+        String status = note.optString("status");
+        String what = platformWord(note.optString("platform", "")) + kind(note);
+        if ("failed".equals(status)) return "Couldn't save this " + what;
+        if (inProgress(status)) return "Saving your " + what + "…";
+        return "Untitled save";
+    }
+
+    private static String platformWord(String platform) {
+        switch (platform) {
+            case "instagram": return "Instagram ";
+            case "youtube": return "YouTube ";
+            case "tiktok": return "TikTok ";
+            case "reddit": return "Reddit ";
+            default: return "";
+        }
+    }
+
+    /** {reason, next step}, in step with the web app's lib/processing-failure.ts. */
+    static String[] failure(String platform, String diagnostic) {
+        String d = diagnostic == null ? "" : diagnostic.toLowerCase(Locale.ROOT);
+        String upload = "If you have a copy you're allowed to upload, use Upload in the web vault.";
+        if (d.contains("interrupted")) {
+            return new String[]{"Processing was interrupted because the server restarted.", "Tap Retry this link. Nothing was lost."};
+        }
+        if (d.contains("ai summary step failed")) {
+            return new String[]{"The AI summary service didn't respond.", "Wait a minute, then tap Retry this link."};
+        }
+        if (d.contains("longer than the 3-minute")) {
+            return new String[]{"This video is longer than the 3-minute limit.", upload};
+        }
+        if (d.contains("did not produce a video") || d.contains("returned no video")) {
+            return new String[]{"The platform didn't hand over the video.", "Tap Retry this link: ReelSharing now reads the post's caption instead."};
+        }
+        if ("youtube".equals(platform) && d.contains("bot") && (d.contains("confirm") || d.contains("sign in"))) {
+            return new String[]{"YouTube blocked the automated fetch.", "Tap Retry this link: ReelSharing now falls back to captions and the description."};
+        }
+        if ("instagram".equals(platform) && (d.contains("login") || d.contains("log in") || d.contains("cookies")
+                || d.contains("rate-limit") || d.contains("private"))) {
+            return new String[]{"Instagram blocked the server from downloading the video.",
+                    "Tap Retry this link: ReelSharing now reads the post's caption and cover instead."};
+        }
+        return new String[]{"ReelSharing couldn't finish processing this.", "Check that the link still works, then tap Retry this link."};
+    }
+
     /** Filter tabs on the vault screen. */
     static boolean matches(JSONObject note, String filter) {
         String state = note.optString("user_state", "new");

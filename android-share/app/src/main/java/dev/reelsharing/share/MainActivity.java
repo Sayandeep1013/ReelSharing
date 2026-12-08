@@ -348,15 +348,13 @@ public final class MainActivity extends Activity {
         metaView.setEllipsize(TextUtils.TruncateAt.END);
         words.addView(metaView);
 
-        String title = note.optString("title", "");
-        if (title.isEmpty() || "null".equals(title)) title = "Untitled save";
-        TextView titleView = Sheet.text(this, title, 16, Sheet.TEXT, Sheet.BOLD);
+        TextView titleView = Sheet.text(this, Labels.title(note), 16, Sheet.TEXT, Sheet.BOLD);
         titleView.setMaxLines(2);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
         titleView.setPadding(0, Sheet.px(this, 4), 0, 0);
         words.addView(titleView);
 
-        TextView status = Sheet.text(this, statusLine(note), 12, statusColor(note), Sheet.MONO);
+        TextView status = Sheet.text(this, statusLine(note), 12, Sheet.MUTED, Sheet.MONO);
         status.setSingleLine(true);
         status.setEllipsize(TextUtils.TruncateAt.END);
         status.setPadding(0, Sheet.px(this, 6), 0, 0);
@@ -369,15 +367,17 @@ public final class MainActivity extends Activity {
         return row;
     }
 
-    private static String statusLine(JSONObject note) {
+    /** Grey status line; only the words you should act on (NEW / FAILED / PROCESSING) are orange. */
+    private static CharSequence statusLine(JSONObject note) {
         String status = note.optString("status");
-        if ("failed".equals(status)) return "FAILED · open to retry";
+        if ("failed".equals(status)) return signal("FAILED", "  ·  open to retry");
         if (Labels.inProgress(status)) {
             String detail = note.optString("status_message", "");
-            return "PROCESSING" + (detail.isEmpty() || "null".equals(detail) ? "…" : " · " + detail);
+            return signal("PROCESSING", detail.isEmpty() || "null".equals(detail) ? "…" : "  ·  " + detail);
         }
         StringBuilder line = new StringBuilder();
-        if ("new".equals(note.optString("user_state"))) line.append("● NEW  ");
+        boolean fresh = "new".equals(note.optString("user_state"));
+        if (fresh) line.append("● NEW  ");
         String intent = Labels.intent(note.optString("intent", null));
         if (!intent.isEmpty()) line.append(intent.toUpperCase(Locale.ROOT));
         int open = Labels.openActions(note);
@@ -386,13 +386,14 @@ public final class MainActivity extends Activity {
         if ("done".equals(state) || "archived".equals(state)) {
             line.append(line.length() > 0 ? "  ·  " : "").append(Labels.state(state).toUpperCase(Locale.ROOT));
         }
-        return line.length() == 0 ? "SAVED" : line.toString();
+        if (line.length() == 0) return "SAVED";
+        return fresh ? signal("● NEW", line.substring("● NEW".length())) : line.toString();
     }
 
-    private static int statusColor(JSONObject note) {
-        String status = note.optString("status");
-        if ("failed".equals(status) || Labels.inProgress(status)) return Sheet.SIGNAL;
-        return "new".equals(note.optString("user_state")) ? Sheet.SIGNAL : Sheet.MUTED;
+    private static CharSequence signal(String loud, String quiet) {
+        android.text.SpannableString text = new android.text.SpannableString(loud + quiet);
+        text.setSpan(new android.text.style.ForegroundColorSpan(Sheet.SIGNAL), 0, loud.length(), 0);
+        return text;
     }
 
     private View miniRow(String title, String tag, String noteId) {

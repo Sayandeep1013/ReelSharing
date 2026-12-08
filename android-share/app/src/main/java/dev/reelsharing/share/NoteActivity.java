@@ -75,7 +75,15 @@ public final class NoteActivity extends Activity {
                 ui(() -> { loading = false; note = fresh; render(); });
                 if (!openedSent && "done".equals(fresh.optString("status"))) {
                     openedSent = true;
-                    try { client.markOpened(noteId); } catch (Exception ignored) { /* best effort */ }
+                    try {
+                        client.markOpened(noteId);
+                        ui(() -> {
+                            if (note != null && "new".equals(note.optString("user_state"))) {
+                                try { note.put("user_state", "opened"); } catch (Exception ignored) { }
+                                render(); // drop the NEW badge now that it's been seen
+                            }
+                        });
+                    } catch (Exception ignored) { /* best effort */ }
                 }
             } catch (ReelClient.SignInRequired e) {
                 ui(this::finish);
@@ -125,9 +133,7 @@ public final class NoteActivity extends Activity {
         metaView.setLetterSpacing(0.1f);
         screen.add(metaView, 18);
 
-        String title = note.optString("title", "");
-        if (title.isEmpty() || "null".equals(title)) title = "Untitled save";
-        screen.add(Sheet.text(this, title, 30, Sheet.TEXT, Sheet.HEAD), 6);
+        screen.add(Sheet.text(this, Labels.title(note), 30, Sheet.TEXT, Sheet.HEAD), 6);
         View badges = badges();
         if (badges != null) screen.add(badges, 12);
 
@@ -179,10 +185,10 @@ public final class NoteActivity extends Activity {
     }
 
     private void addFailure() {
-        String error = note.optString("error_message", "");
+        String[] why = Labels.failure(note.optString("platform"), note.optString("error_message", ""));
         screen.add(Sheet.label(this, "Couldn't process this", Sheet.SIGNAL), 26);
-        screen.add(Sheet.text(this, error.isEmpty() || "null".equals(error) ? "Something went wrong." : error,
-                15, Sheet.MUTED, Sheet.BODY), 10);
+        screen.add(Sheet.text(this, why[0], 17, Sheet.TEXT, Sheet.BOLD), 12);
+        screen.add(Sheet.text(this, why[1], 15, Sheet.MUTED, Sheet.BODY), 6);
         String original = note.optString("original_url", "");
         if (!original.isEmpty() && !"null".equals(original)) {
             screen.add(Sheet.button(this, "Retry this link", true, v -> retry()), 24);

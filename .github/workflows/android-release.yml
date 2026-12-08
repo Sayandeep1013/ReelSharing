@@ -90,6 +90,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: android-share/release-notes
+          path: src
       - uses: actions/download-artifact@v4
         with:
           name: signed-android-apk
@@ -100,6 +105,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = "Sayandeep1013/ReelSharing"
+          # Release notes: android-share/release-notes/<versionName>.md when present.
+          name="${GITHUB_REF_NAME#android-v}"
+          NOTES="src/android-share/release-notes/${name%-*}.md"
+          if [ ! -s "$NOTES" ]; then
+            NOTES="$RUNNER_TEMP/notes.md"
+            echo "Signed stable Android APK. Existing release-signed installs can update through ReelSharing." > "$NOTES"
+          fi
           gh release create "$GITHUB_REF_NAME" dist/ReelSharing-android.apk \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "ReelSharing Android ${GITHUB_REF_NAME#android-v}" \
-            --notes "Signed stable Android APK. Existing release-signed installs can update through ReelSharing."
+            --notes-file "$NOTES"

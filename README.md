@@ -22,7 +22,7 @@ More detail: [memory layer](docs/memory-layer.md) · [structured details](docs/c
 
 ## Android app
 
-Version **0.4.2**. [Download the APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest) · [setup and build guide](android-share/)
+Version **0.4.3**. [Download the APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest) · [setup and build guide](android-share/)
 
 <table>
   <tr>
@@ -37,7 +37,7 @@ Version **0.4.2**. [Download the APK](https://github.com/Sayandeep1013/ReelShari
   </tr>
 </table>
 
-- **Open it from the icon** for the full vault. **Share to it** from another app and you get a small popup. Tap *Save it* and keep scrolling.
+- **Open it from the icon** for the full vault. **Share to it** from another app and you're straight back to scrolling. It saves in the background and a notification tells you when it's in your vault.
 - Signs in with Google in a browser tab and returns straight to the app.
 - Installs its own signed updates: the app checks the APK's package, version, SHA-256 and signing certificate first, and nothing installs until you approve it.
 - Runs on Android 6 and later. Plain Java with no third-party libraries.
@@ -75,6 +75,7 @@ screenshots/    Images used in this README
 
 ## Releases
 
+- **Android 0.4.3** saves in the background: sharing no longer stops on a loading popup.
 - **Android 0.4.2** adds delete, from a save or by long-pressing it in the list. Deleting also clears the save from your memory and removes its stored images.
 - **Android 0.4.1** gives blocked reels with no reported length the caption fallback (they used to be dropped silently), and polishes titles and colours.
 - **Android 0.4.0** turns the app into a full app with the new Darkroom look. Sharing keeps the quick popup.

@@ -1,13 +1,15 @@
 package dev.reelsharing.share;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -20,9 +22,14 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/** The share popup: Instagram/YouTube → Share → ReelSharing. The full app is {@link MainActivity}. */
+/**
+ * The share popup: Instagram/YouTube → Share → ReelSharing. When signed in it hands the link
+ * to {@link SaveJob} and closes at once, so you keep scrolling; the outcome comes as a
+ * notification. The full app is {@link MainActivity}.
+ */
 public final class ShareActivity extends Activity {
     static final String AUTH_RETURNED = "dev.reelsharing.share.AUTH_RETURNED";
+    private static final int ASK_NOTIFICATIONS = 703;
     private ReelClient client;
     private Dialog dialog;
     private TextView updateButton;
@@ -38,11 +45,6 @@ public final class ShareActivity extends Activity {
             sharedLink = state.getString("sharedLink");
             waitingForLogin = state.getBoolean("waitingForLogin");
         }
-        if (state != null && state.getBoolean("queueBusy")) {
-            // A recreated UI cannot know if the prior POST was accepted.
-            showEnd("Check your vault", "That save may already have reached ReelSharing. Check before sharing again.");
-            return;
-        }
         handle(getIntent());
     }
 
@@ -57,7 +59,6 @@ public final class ShareActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putString("sharedLink", sharedLink);
         state.putBoolean("waitingForLogin", waitingForLogin);
-        state.putBoolean("queueBusy", busy && sharedLink != null && !waitingForLogin);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -88,7 +89,8 @@ public final class ShareActivity extends Activity {
                         "Share a reel, short or video link from Instagram, YouTube, Reddit or TikTok.");
                 return;
             }
-            showShare();
+            if (client.hasSession()) save(sharedLink);
+            else showSignIn();
             return;
         }
         if (client.hasSession() && client.returnShare() != null) {
@@ -107,7 +109,7 @@ public final class ShareActivity extends Activity {
         waitingForLogin = false;
         String handoff = client.returnShare();
         if (handoff != null) sharedLink = handoff;
-        if (sharedLink != null) showShare();
+        if (sharedLink != null) save(sharedLink);
         else showAccount();
     }
 
@@ -158,59 +160,53 @@ public final class ShareActivity extends Activity {
         return h;
     }
 
-    private void showShare() {
+    /** Not signed in yet: the one screen a share still has to stop on. */
+    private void showSignIn() {
         final String link = sharedLink;
         final String from = site(Uri.parse(link).getHost());
         ReelClient.warmUp();
-        if (!client.hasSession()) {
-            display(new Sheet(this).sticker("One-time setup", Sheet.SIGNAL)
-                    .title("Sign in, then keep scrolling")
-                    .message("Use the same Google account as your ReelSharing vault. You'll come straight back to this "
-                            + from + " " + kind(link) + ".")
-                    .view(Sheet.linkChip(this, link))
-                    .primary("Continue with Google", this::startLogin)
-                    .secondary("Cancel", this::cancelShare));
-            return;
-        }
-        display(new Sheet(this).sticker("Save to ReelSharing", Sheet.SIGNAL)
-                .title("Save this " + kind(link) + "?")
-                .message("From " + from + ". We'll summarise it, transcribe it and file it while you keep scrolling.")
+        display(new Sheet(this).sticker("One-time setup", Sheet.SIGNAL)
+                .title("Sign in, then keep scrolling")
+                .message("Use the same Google account as your ReelSharing vault. You'll come straight back to this "
+                        + from + " " + kind(link) + ".")
                 .view(Sheet.linkChip(this, link))
-                .primary("Save it", () -> submit(link))
+                .primary("Continue with Google", this::startLogin)
                 .secondary("Cancel", this::cancelShare));
     }
 
-    private void submit(String url) {
-        progress("Saving to your vault…");
-        ReelClient.IO.execute(() -> {
-            try {
-                client.queue(url);
-                client.discardReturnShare(url);
-                ui(this::showSaved);
-            } catch (ReelClient.SignInRequired e) {
-                ui(() -> { busy = false; showShare(); });
-            } catch (Exception e) {
-                ui(() -> {
-                    busy = false;
-                    display(new Sheet(this).sticker("Hmm", Sheet.SIGNAL)
-                            .title("Couldn't confirm the save")
-                            .message("Check your vault first. If the link isn't there, retry the same link.")
-                            .primary("Retry this link", () -> submit(url))
-                            .secondary("Close", this::finish));
-                });
-            }
-        });
+    /** Hand the link to a background job and get out of the way. */
+    private void save(String url) {
+        SaveJob.Queued queued = SaveJob.enqueue(getApplicationContext(), url);
+        if (queued == SaveJob.Queued.FAILED) {
+            showEnd("Couldn't start the save", "Share the link to ReelSharing again in a moment.");
+            return;
+        }
+        client.discardReturnShare(url); // the job owns the link now
+        sharedLink = null;
+        Toast.makeText(getApplicationContext(), queued == SaveJob.Queued.ALREADY_SAVING
+                ? "Already saving this one" : "Saving to ReelSharing. Keep scrolling.", Toast.LENGTH_SHORT).show();
+        if (!askForNotifications()) finish();
     }
 
-    private void showSaved() {
-        busy = false;
-        display(new Sheet(this).view(Sheet.check(this))
-                .title("Saved!")
-                .message("Back to scrolling. It'll be summarised and waiting in your vault.")
-                .cancelable(true));
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            if (!isFinishing() && !isDestroyed()) finish();
-        }, 1300);
+    /**
+     * Android 13+: the saved/failed result is a notification, so ask once, on the first share.
+     * Returns true if the prompt is showing (finish after it is answered).
+     */
+    private boolean askForNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false;
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            return false;
+        }
+        SharedPreferences prefs = getSharedPreferences("share", MODE_PRIVATE);
+        if (prefs.getBoolean("askedNotifications", false)) return false;
+        prefs.edit().putBoolean("askedNotifications", true).apply();
+        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, ASK_NOTIFICATIONS);
+        return true;
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == ASK_NOTIFICATIONS) finish();
     }
 
     // ── Home: what you saved and what to do with it ────────────────────────

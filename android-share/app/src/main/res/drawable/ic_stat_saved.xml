@@ -1,0 +1,6 @@
+<!-- Status-bar icon for save notifications: the bookmark from the app icon, white on clear. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M7,3h10a1,1 0 0 1 1,1v17l-6,-4.3l-6,4.3v-17a1,1 0 0 1 1,-1z" />
+</vector>

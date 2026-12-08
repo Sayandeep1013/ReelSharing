@@ -1,0 +1,42 @@
+name: Backend tests
+
+on:
+  pull_request:
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      PYTHONPATH: .
+      SUPABASE_URL: https://fixtures.invalid
+      SUPABASE_ANON_KEY: fixture
+      SUPABASE_SERVICE_ROLE_KEY: fixture
+      GROQ_TEXT_API_KEY: fixture
+      GROQ_VISION_API_KEY: fixture
+      JINA_API_KEY: fixture
+      TAVILY_API_KEY: fixture
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: python -m pip install -r requirements.txt
+      - name: Compile
+        run: python -m compileall -q main.py config.py database.py models.py routes services
+      - name: Unit tests
+        run: python -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Offline pipeline smoke test (real FastAPI, FFmpeg, OpenCV; mocked providers)
+        run: python tests/fixtures/processing_flow_smoke.py

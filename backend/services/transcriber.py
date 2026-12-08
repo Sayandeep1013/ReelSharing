@@ -4,6 +4,7 @@ Returns list of timestamped segments.
 """
 import os
 import logging
+import asyncio
 from groq import Groq
 from config import settings
 
@@ -26,7 +27,8 @@ async def transcribe(audio_path: str) -> list[dict]:
 
     try:
         with open(audio_path, "rb") as f:
-            response = _client.audio.transcriptions.create(
+            response = await asyncio.to_thread(
+                _client.audio.transcriptions.create,
                 model=settings.groq_whisper_model,
                 file=f,
                 response_format="verbose_json",

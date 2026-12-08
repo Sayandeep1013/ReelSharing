@@ -2,13 +2,18 @@
 CRUD routes for notes, tags, and search.
 All routes require a valid Supabase JWT in the Authorization header.
 """
-from fastapi import APIRouter, HTTPException, Header
+from datetime import datetime
 from typing import Optional
+
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Header
+from pydantic import BaseModel, Field
 
 from database import supabase
 from services.embedder import get_query_embedding
 from services import summarizer
-from services.content_details import DETAILS_KEY, media_duration
+from services.content_details import CATEGORIES, DETAILS_KEY, media_duration
+from services.memory import USER_STATES, new_action, utcnow
+from services.processor import reset_for_retry, run_pipeline, sweep_stale_jobs
 
 router = APIRouter(prefix="/notes", tags=["notes"])
 
@@ -48,6 +53,7 @@ async def list_notes(
     tag: Optional[str] = None,
 ):
     user_id = _get_user_id(authorization)
+    sweep_stale_jobs(user_id)
 
     query = (
         supabase.table("notes")
@@ -172,7 +178,10 @@ async def add_content_details(note_id: str, authorization: str = Header(...)):
         "platform": note["platform"],
         "duration": note["duration_seconds"] or media_duration(metadata),
     }
-    result = await summarizer.generate_structured_note(source, transcript, frames)
+    try:
+        result = await summarizer.generate_structured_note(source, transcript, frames)
+    except summarizer.SummaryFailed as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
     details = result.get("content_details")
     if not details:
         return {"metadata": metadata, "duration_seconds": source["duration"]}
@@ -230,10 +239,147 @@ async def remove_tag(note_id: str, tag: str, authorization: str = Header(...)):
 @router.patch("/{note_id}/category")
 async def update_category(note_id: str, category: str, authorization: str = Header(...)):
     user_id = _get_user_id(authorization)
+    if category and category not in CATEGORIES:
+        raise HTTPException(status_code=400, detail="Unknown category")
 
     check = supabase.table("notes").select("id").eq("id", note_id).eq("user_id", user_id).execute()
     if not check.data:
         raise HTTPException(status_code=404, detail="Note not found")
 
-    supabase.table("notes").update({"category": category}).eq("id", note_id).execute()
+    supabase.table("notes").update({"category": category}).eq("id", note_id).eq("user_id", user_id).execute()
     return {"success": True}
+
+
+# ── Processing recovery ────────────────────────────────────────────────────
+
+@router.post("/{note_id}/retry")
+async def retry_note(note_id: str, background_tasks: BackgroundTasks, authorization: str = Header(...)):
+    """Re-run a failed link note (blocked fetch, interrupted job, AI outage)."""
+    user_id = _get_user_id(authorization)
+    note = _owned(note_id, user_id, "status, original_url")
+    if note["status"] != "failed":
+        raise HTTPException(status_code=409, detail="Only failed notes can be retried")
+    if not note.get("original_url"):
+        raise HTTPException(status_code=422, detail="Uploaded files aren't kept after processing. Upload the file again.")
+    reset_for_retry(note_id)
+    background_tasks.add_task(run_pipeline, note_id=note_id, url=note["original_url"])
+    return {"note_id": note_id, "status": "pending"}
+
+
+# ── Memory layer: per-note state ───────────────────────────────────────────
+
+def _owned(note_id: str, user_id: str, columns: str) -> dict:
+    result = supabase.table("notes").select(columns).eq("id", note_id).eq("user_id", user_id).limit(1).execute()
+    if not result.data:
+        raise HTTPException(status_code=404, detail="Note not found")
+    return result.data[0]
+
+
+def _save(note_id: str, user_id: str, fields: dict) -> dict:
+    result = supabase.table("notes").update(fields).eq("id", note_id).eq("user_id", user_id).execute()
+    return (result.data or [fields])[0]
+
+
+@router.post("/{note_id}/opened")
+async def mark_opened(note_id: str, authorization: str = Header(...)):
+    """Called when the user opens a note: feeds 'never opened' resurfacing."""
+    user_id = _get_user_id(authorization)
+    note = _owned(note_id, user_id, "user_state, open_count, status")
+    fields = {"last_opened_at": utcnow().isoformat(), "open_count": (note.get("open_count") or 0) + 1}
+    if note.get("user_state") == "new" and note.get("status") == "done":
+        fields["user_state"] = "opened"
+    saved = _save(note_id, user_id, fields)
+    return {"user_state": saved.get("user_state"), "open_count": saved.get("open_count")}
+
+
+class MemoryUpdate(BaseModel):
+    user_state: Optional[str] = None
+    remind_at: Optional[datetime] = None
+
+
+@router.patch("/{note_id}/memory")
+async def update_memory(note_id: str, body: MemoryUpdate, authorization: str = Header(...)):
+    """Mark done / archived / back to active, and set or clear a reminder."""
+    user_id = _get_user_id(authorization)
+    _owned(note_id, user_id, "id")
+    fields = {}
+    if "user_state" in body.model_fields_set:
+        if body.user_state not in USER_STATES:
+            raise HTTPException(status_code=400, detail=f"user_state must be one of {', '.join(USER_STATES)}")
+        fields["user_state"] = body.user_state
+    if "remind_at" in body.model_fields_set:
+        fields["remind_at"] = body.remind_at.isoformat() if body.remind_at else None
+    if not fields:
+        raise HTTPException(status_code=400, detail="Nothing to update")
+    saved = _save(note_id, user_id, fields)
+    return {"user_state": saved.get("user_state"), "remind_at": saved.get("remind_at")}
+
+
+class ActionCreate(BaseModel):
+    text: str = Field(min_length=1, max_length=140)
+
+
+class ActionUpdate(BaseModel):
+    done: Optional[bool] = None
+    text: Optional[str] = Field(default=None, min_length=1, max_length=140)
+
+
+@router.post("/{note_id}/actions")
+async def add_action(note_id: str, body: ActionCreate, authorization: str = Header(...)):
+    user_id = _get_user_id(authorization)
+    note = _owned(note_id, user_id, "next_actions")
+    action = new_action(body.text, source="user")
+    if not action:
+        raise HTTPException(status_code=400, detail="Action text cannot be empty")
+    actions = [*(note.get("next_actions") or []), action][-12:]
+    _save(note_id, user_id, {"next_actions": actions})
+    return {"next_actions": actions}
+
+
+# POST is accepted too: Android's HttpURLConnection cannot send PATCH.
+@router.api_route("/{note_id}/actions/{action_id}", methods=["PATCH", "POST"])
+async def update_action(note_id: str, action_id: str, body: ActionUpdate, authorization: str = Header(...)):
+    user_id = _get_user_id(authorization)
+    note = _owned(note_id, user_id, "next_actions, user_state")
+    actions = list(note.get("next_actions") or [])
+    target = next((a for a in actions if isinstance(a, dict) and a.get("id") == action_id), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail="Action not found")
+    if body.done is not None:
+        target["done"] = body.done
+    if body.text is not None:
+        target["text"] = " ".join(body.text.split())[:140]
+    fields = {"next_actions": actions}
+    # Finishing the last open action finishes the save.
+    if actions and all(a.get("done") for a in actions if isinstance(a, dict)) and note.get("user_state") != "archived":
+        fields["user_state"] = "done"
+    saved = _save(note_id, user_id, fields)
+    return {"next_actions": actions, "user_state": saved.get("user_state")}
+
+
+@router.delete("/{note_id}/actions/{action_id}")
+async def delete_action(note_id: str, action_id: str, authorization: str = Header(...)):
+    user_id = _get_user_id(authorization)
+    note = _owned(note_id, user_id, "next_actions")
+    actions = [a for a in (note.get("next_actions") or []) if not (isinstance(a, dict) and a.get("id") == action_id)]
+    _save(note_id, user_id, {"next_actions": actions})
+    return {"next_actions": actions}
+
+
+@router.get("/{note_id}/related")
+async def related(note_id: str, authorization: str = Header(...)):
+    """Other saves about the same thing ('you saved something similar on Nov 3')."""
+    user_id = _get_user_id(authorization)
+    _owned(note_id, user_id, "id")
+    matches = supabase.rpc("related_notes", {"p_note_id": note_id, "p_user_id": user_id, "match_count": 4}).execute()
+    rows = matches.data or []
+    if not rows:
+        return {"notes": []}
+    found = (
+        supabase.table("notes")
+        .select("id, title, category, intent, platform, thumbnail_url, created_at, user_state")
+        .eq("user_id", user_id).in_("id", [r["note_id"] for r in rows]).execute()
+    )
+    by_id = {n["id"]: n for n in found.data or []}
+    return {"notes": [{**by_id[r["note_id"]], "similarity": round(r["similarity"], 3)}
+                      for r in rows if r["note_id"] in by_id]}

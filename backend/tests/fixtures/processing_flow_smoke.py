@@ -24,14 +24,18 @@ def setup_fixture():
 class Query:
     def __init__(self, db, name):
         self.db, self.name, self.operation, self.args = db, name, "select", None
-        self.filters, self.one, self.take = [], False, None
+        self.filters, self.one, self.take, self.conflict = [], False, None, None
 
     def insert(self, args):
         self.operation, self.args = "insert", args
         return self
 
-    def upsert(self, args, **kwargs):
-        self.operation, self.args = "insert", args
+    def upsert(self, args, on_conflict=None, **kwargs):
+        self.operation, self.args, self.conflict = "insert", args, on_conflict
+        return self
+
+    def delete(self):
+        self.operation = "delete"
         return self
 
     def update(self, args):
@@ -41,7 +45,15 @@ class Query:
     def select(self, *_): return self
     def order(self, *a, **k): return self
     def eq(self, field, value):
-        self.filters.append((field, value))
+        self.filters.append((field, lambda v, want=value: v == want))
+        return self
+
+    def in_(self, field, values):
+        self.filters.append((field, lambda v, allowed=tuple(values): v in allowed))
+        return self
+
+    def lt(self, field, value):
+        self.filters.append((field, lambda v, bound=value: v is not None and v < bound))
         return self
 
     def single(self):
@@ -57,11 +69,20 @@ class Query:
         if self.operation == "insert":
             rows = [copy.deepcopy(x) for x in self.args] if isinstance(self.args, list) else [copy.deepcopy(self.args)]
             for row in rows:
+                if self.conflict:  # upsert: replace the row with the same conflict key
+                    keys = self.conflict.split(",")
+                    table[:] = [old for old in table if any(old.get(k) != row.get(k) for k in keys)]
+                if self.name == "notes":
+                    row.setdefault("user_state", "new"); row.setdefault("open_count", 0)
+                    row.setdefault("next_actions", []); row.setdefault("evidence", "video")
                 row.setdefault("id", f"{self.name}-{len(table) + 1}")
                 table.append(row)
                 if self.name == "notes": self.db.transitions.setdefault(row["id"], []).append(row["status"])
             return NS(data=copy.deepcopy(rows))
-        rows = [row for row in table if all(row.get(field) == value for field, value in self.filters)]
+        rows = [row for row in table if all(test(row.get(field)) for field, test in self.filters)]
+        if self.operation == "delete":
+            table[:] = [row for row in table if row not in rows]
+            return NS(data=copy.deepcopy(rows))
         if self.operation == "update":
             for row in rows:
                 row.update(copy.deepcopy(self.args))
@@ -75,12 +96,15 @@ class Query:
 
 class FakeSupabase:
     def __init__(self):
-        self.tables = {key: [] for key in ("notes", "note_frames", "note_tags", "note_embeddings")}
+        self.tables = {key: [] for key in ("notes", "note_frames", "note_tags", "note_embeddings", "user_memory")}
         self.uploaded, self.transitions = {}, {}
         self.auth, self.storage = self, self
         self.reject_images = 0
 
     def table(self, name): return Query(self, name)
+
+    def rpc(self, name, params):
+        return NS(execute=lambda: NS(data=[]))
 
     def get_user(self, token):
         if token not in {"u1", "u2"}: raise ValueError("expired")
@@ -104,7 +128,7 @@ class ReelEndToEnd(unittest.TestCase):
         self.db = FakeSupabase()
         self.client = TestClient(app)
         self.headers = {"Authorization": "Bearer u1"}
-        for module in (notes, process, processor):
+        for module in (notes, process, processor, memory):
             p = patch.object(module, "supabase", self.db)
             p.start(); self.addCleanup(p.stop)
         self.work = tempfile.TemporaryDirectory()
@@ -156,8 +180,11 @@ class ReelEndToEnd(unittest.TestCase):
         self.assertEqual(row["thumbnail_url"], source_thumbnail or successful_frames[0]["public_url"])
         self.assertTrue(self.db.tables["note_embeddings"])
         self.assertEqual(row["note_tags"][0]["tag"], "cooking")
+        # Research runs after the summary so it searches with real context.
         self.assertEqual(self.db.transitions[nid], ["pending", "downloading", "extracting", "transcribing",
-            "analyzing", "analyzing", "embedding", "researching", "summarizing", "done"])
+            "analyzing", "analyzing", "embedding", "summarizing", "researching", "done"])
+        self.assertEqual(row["evidence"], "video")
+        self.assertTrue(any(e["chunk_type"] == "summary" for e in self.db.tables["note_embeddings"] if e["note_id"] == nid))
         other = {"Authorization":"Bearer u2"}
         self.assertEqual(self.client.get(f"/notes/{nid}", headers=other).status_code, 404)
         self.assertEqual(self.client.get("/notes/", headers=other).json()["notes"], [])
@@ -221,7 +248,8 @@ class ReelEndToEnd(unittest.TestCase):
                     patch.object(processor.youtube, "get_metadata", new_callable=AsyncMock) as meta, \
                     patch.object(processor.youtube, "YouTubeTranscriptApi") as captions, \
                     patch.object(processor.downloader, "download_from_url", new_callable=AsyncMock) as download, \
-                    patch.object(processor.summarizer, "generate_structured_note", new_callable=AsyncMock) as llm:
+                    patch.object(processor.summarizer, "generate_structured_note", new_callable=AsyncMock) as llm, \
+                    patch.object(processor.page_reader, "read_page", new_callable=AsyncMock, return_value=None) as page:
                 meta.return_value = {"title":"Fixture", "thumbnail":thumb, "platform":"youtube"}
                 captions.return_value.fetch.side_effect = problem
                 captions.return_value.fetch.return_value = [NS(text="  ", start=0, duration=1)]
@@ -232,14 +260,17 @@ class ReelEndToEnd(unittest.TestCase):
                 self.assertEqual(note["status"], "failed")
                 self.assertIn(expected_error, note["error_message"])
                 self.assertEqual(note["thumbnail_url"], thumb)
-                self.assertEqual(self.db.transitions[nid], ["pending", "downloading", "transcribing", "failed"])
+                # A caption-less video only becomes a note if the page has a real description.
+                self.assertEqual(self.db.transitions[nid], ["pending", "downloading", "transcribing", "downloading", "failed"])
+                page.assert_awaited_once_with(link, "youtube")
                 captions.return_value.fetch.assert_called_once()
                 download.assert_not_awaited()
                 llm.assert_not_awaited()
 
     def test_provider_block_records_failure_without_cover_or_retry(self):
         decline = AsyncMock(side_effect=RuntimeError("Instagram login required"))
-        with patch.object(processor.downloader, "download_from_url", decline):
+        with patch.object(processor.downloader, "download_from_url", decline), \
+                patch.object(processor.page_reader, "read_page", new_callable=AsyncMock, return_value=None):
             result = self.client.post("/process/url", headers=self.headers, params={"url":"https://www.instagram.com/reel/fixture2/"})
         self.assertEqual(result.status_code, 200)
         ack = result.json()
@@ -250,8 +281,77 @@ class ReelEndToEnd(unittest.TestCase):
         self.assertFalse(row.get("thumbnail_url"))
         self.assertEqual(row["note_frames"], [])
         self.assertEqual(self.db.uploaded, {})
-        self.assertEqual(self.db.transitions[ack["note_id"]], ["pending", "downloading", "failed"])
+        self.assertEqual(self.db.transitions[ack["note_id"]], ["pending", "downloading", "downloading", "failed"])
         decline.assert_awaited_once()
+
+    def test_blocked_reel_falls_back_to_caption_and_cover(self):
+        self.fixture_providers()
+        cover = pathlib.Path(self.work.name) / "cover.jpg"
+        subprocess.run([processor.extractor.FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+            "-i", "testsrc2=size=64x64", "-frames:v", "1", str(cover)], check=True)
+        page = {"title": "Two-apple crumble", "description": "Add two apples. Bake 20 minutes with oats and butter.",
+                "duration": None, "thumbnail": "https://cdn.invalid/cover.jpg", "platform": "instagram",
+                "uploader": "chef", "evidence_source": "page"}
+
+        async def fake_image(url, path):
+            pathlib.Path(path).write_bytes(cover.read_bytes())
+            return True
+
+        async def one_frame(frame):
+            return {**frame, "description": "A crumble in a dish"}
+
+        with patch.object(processor.downloader, "download_from_url", AsyncMock(side_effect=RuntimeError("login required"))), \
+                patch.object(processor.page_reader, "read_page", AsyncMock(return_value=page)), \
+                patch.object(processor.page_reader, "download_image", fake_image), \
+                patch.object(processor.vision, "analyze_frame", one_frame):
+            posted = self.client.post("/process/url", headers=self.headers, params={"url": "https://www.instagram.com/reel/fixture4/"})
+        nid = posted.json()["note_id"]
+        row = self.client.get(f"/notes/{nid}", headers=self.headers).json()
+        self.assertEqual(row["status"], "done", row.get("error_message"))
+        self.assertEqual(row["evidence"], "page")
+        self.assertEqual(len(row["note_frames"]), 1)
+        self.assertTrue(row["note_frames"][0]["public_url"])
+        self.assertIn(f"{nid}/frame_000.jpg", self.db.uploaded)
+
+    def test_retry_failed_note_and_memory_endpoints(self):
+        self.fixture_providers()
+        decline = AsyncMock(side_effect=RuntimeError("rate-limit reached"))
+        with patch.object(processor.downloader, "download_from_url", decline), \
+                patch.object(processor.page_reader, "read_page", AsyncMock(return_value=None)):
+            nid = self.client.post("/process/url", headers=self.headers,
+                                   params={"url": "https://www.instagram.com/reel/fixture5/"}).json()["note_id"]
+        self.assertEqual(self.client.get(f"/notes/{nid}", headers=self.headers).json()["status"], "failed")
+
+        media = AsyncMock(return_value=(str(self.clip), {"title": "Fixture", "duration": 6, "platform": "instagram"}))
+        with patch.object(processor.downloader, "download_from_url", media):
+            self.assertEqual(self.client.post(f"/notes/{nid}/retry", headers={"Authorization": "Bearer u2"}).status_code, 404)
+            self.assertEqual(self.client.post(f"/notes/{nid}/retry", headers=self.headers).status_code, 200)
+        row = self.client.get(f"/notes/{nid}", headers=self.headers).json()
+        self.assertEqual(row["status"], "done")
+        self.assertEqual(self.client.post(f"/notes/{nid}/retry", headers=self.headers).status_code, 409)
+
+        # First recap: welcome; the note is new and unopened.
+        recap = self.client.get("/memory/recap", headers=self.headers).json()
+        self.assertTrue(recap["first_visit"])
+        self.assertEqual(recap["totals"]["unopened"], 1)
+
+        opened = self.client.post(f"/notes/{nid}/opened", headers=self.headers).json()
+        self.assertEqual(opened, {"user_state": "opened", "open_count": 1})
+
+        actions = self.client.post(f"/notes/{nid}/actions", headers=self.headers, json={"text": "Bake it Sunday"}).json()["next_actions"]
+        self.assertEqual(actions[-1]["source"], "user")
+        self.assertEqual(len(self.client.get("/memory/recap", headers=self.headers).json()["open_actions"]), len(actions))
+        for action in actions:
+            done = self.client.patch(f"/notes/{nid}/actions/{action['id']}", headers=self.headers, json={"done": True}).json()
+        self.assertEqual(done["user_state"], "done")  # finishing every action finishes the save
+
+        patched = self.client.patch(f"/notes/{nid}/memory", headers=self.headers,
+                                    json={"user_state": "archived", "remind_at": None}).json()
+        self.assertEqual(patched["user_state"], "archived")
+        self.assertEqual(self.client.patch(f"/notes/{nid}/memory", headers=self.headers, json={"user_state": "nope"}).status_code, 400)
+        self.assertEqual(self.client.post(f"/notes/{nid}/opened", headers={"Authorization": "Bearer u2"}).status_code, 404)
+        self.assertEqual(self.client.get(f"/notes/{nid}/related", headers=self.headers).json(), {"notes": []})
+        self.assertEqual(len(self.db.tables["user_memory"]), 1)
 
     def test_auth_and_request_validation_before_queue(self):
         params = {"url":"https://www.instagram.com/reel/fixture3/"}
@@ -274,7 +374,7 @@ if __name__ == "__main__":
         setup_fixture()
         from fastapi.testclient import TestClient
         from main import app
-        from routes import notes, process
+        from routes import memory, notes, process
         from services import processor
         from services.content_details import DETAILS_KEY
 

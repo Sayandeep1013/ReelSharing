@@ -4,6 +4,7 @@ import android.content.Context;
 import android.net.Uri;
 import android.util.Base64;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -20,6 +21,10 @@ final class ReelClient {
     private static final String SESSION = "session";
     private static final String PKCE = "pkce";
     private static final String RETURN_SHARE = "return-share";
+    private static final String LOGIN_ORIGIN = "login-origin";
+    /** Which screen started sign-in, so the callback can return to it. */
+    static final String ORIGIN_SHARE = "share";
+    static final String ORIGIN_APP = "app";
     // Android can deliver the callback through a different activity/task.
     static final java.util.concurrent.ExecutorService IO =
             java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -124,6 +129,18 @@ final class ReelClient {
         }
     }
 
+    void setLoginOrigin(String origin) {
+        try {
+            store.write(LOGIN_ORIGIN, origin);
+        } catch (Exception ignored) {
+            // Falls back to the share popup, as before.
+        }
+    }
+
+    String loginOrigin() {
+        return store.read(LOGIN_ORIGIN);
+    }
+
     synchronized void signOut() {
         store.remove(SESSION);
         store.remove(PKCE);
@@ -162,9 +179,47 @@ final class ReelClient {
 
     /** "Since your last visit" summary for the home sheet. */
     synchronized JSONObject recap() throws Exception {
-        // Opening the app home is a visit: it moves "since your last visit".
-        Response result = authorized("GET", API + "/memory/recap?visit=true", null);
+        return recap(true);
+    }
+
+    /** visit=true when the user just opened the app; refreshes pass false. */
+    synchronized JSONObject recap(boolean visit) throws Exception {
+        Response result = authorized("GET", API + "/memory/recap?visit=" + visit, null);
         return new JSONObject(result.body);
+    }
+
+    /** Every save, newest first, without transcripts (list rows only). */
+    synchronized JSONArray notes() throws Exception {
+        Response result = authorized("GET", API + "/notes/?compact=true", null);
+        return new JSONObject(result.body).optJSONArray("notes");
+    }
+
+    synchronized JSONObject note(String noteId) throws Exception {
+        return new JSONObject(authorized("GET", API + "/notes/" + Uri.encode(noteId), null).body);
+    }
+
+    synchronized void markOpened(String noteId) throws Exception {
+        authorized("POST", API + "/notes/" + Uri.encode(noteId) + "/opened", null);
+    }
+
+    /** new | opened | done | archived */
+    synchronized JSONObject setState(String noteId, String state) throws Exception {
+        return new JSONObject(authorized("POST", API + "/notes/" + Uri.encode(noteId) + "/memory",
+                new JSONObject().put("user_state", state)).body);
+    }
+
+    synchronized JSONObject setActionDone(String noteId, String actionId, boolean done) throws Exception {
+        return new JSONObject(authorized("POST", API + "/notes/" + Uri.encode(noteId) + "/actions/"
+                + Uri.encode(actionId), new JSONObject().put("done", done)).body);
+    }
+
+    synchronized JSONObject addAction(String noteId, String text) throws Exception {
+        return new JSONObject(authorized("POST", API + "/notes/" + Uri.encode(noteId) + "/actions",
+                new JSONObject().put("text", text)).body);
+    }
+
+    synchronized void retry(String noteId) throws Exception {
+        authorized("POST", API + "/notes/" + Uri.encode(noteId) + "/retry", null);
     }
 
     /** Tick off one to-do from the home sheet. */
@@ -279,7 +334,7 @@ final class ReelClient {
                     ByteArrayOutputStream out = new ByteArrayOutputStream();
                     byte[] buffer = new byte[4096];
                     for (int n; (n = in.read(buffer)) != -1; ) {
-                        if (out.size() + n > 524_288) throw new IOException("Response too large");
+                        if (out.size() + n > 4_194_304) throw new IOException("Response too large");
                         out.write(buffer, 0, n);
                     }
                     body = new String(out.toByteArray(), StandardCharsets.UTF_8);

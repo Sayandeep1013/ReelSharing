@@ -352,6 +352,11 @@ class ReelEndToEnd(unittest.TestCase):
         self.assertEqual(undone["user_state"], "opened")  # unticking reopens (POST alias used by Android)
         self.client.patch(f"/notes/{nid}/actions/{last}", headers=self.headers, json={"done": True})
         self.client.patch(f"/notes/{nid}/memory", headers=self.headers, json={"user_state": "opened"})
+        compact = self.client.get("/notes", headers=self.headers, params={"compact": "true"}).json()["notes"]
+        self.assertTrue(compact)  # the fake DB ignores column lists; this checks the route accepts compact
+        archived = self.client.post(f"/notes/{nid}/memory", headers=self.headers, json={"user_state": "archived"}).json()
+        self.assertEqual(archived["user_state"], "archived")  # POST alias used by Android
+        self.client.patch(f"/notes/{nid}/memory", headers=self.headers, json={"user_state": "opened"})
         edited = self.client.patch(f"/notes/{nid}/actions/{last}", headers=self.headers, json={"text": "Bake it Saturday"}).json()
         self.assertEqual(edited["user_state"], "opened")  # a text edit never closes a save
 

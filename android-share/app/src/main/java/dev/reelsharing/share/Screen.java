@@ -1,0 +1,89 @@
+package dev.reelsharing.share;
+
+import android.app.Activity;
+import android.graphics.Insets;
+import android.os.Build;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.content.res.ColorStateList;
+
+/** Full-screen Darkroom page: a scrolling column that keeps clear of the system bars. */
+final class Screen {
+    final ScrollView scroll;
+    final LinearLayout column;
+    private final Activity activity;
+
+    Screen(Activity activity) {
+        this.activity = activity;
+        FrameLayout root = new FrameLayout(activity);
+        root.setBackgroundColor(Sheet.BG);
+        scroll = new ScrollView(activity);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        column = new LinearLayout(activity);
+        column.setOrientation(LinearLayout.VERTICAL);
+        int side = Sheet.px(activity, 20);
+        column.setPadding(side, side, side, side);
+        scroll.addView(column, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // Android 15+ draws apps edge to edge: pad the content clear of status/nav bars.
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            int top;
+            int bottom;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+                top = bars.top;
+                bottom = bars.bottom;
+            } else {
+                top = legacyTop(insets);
+                bottom = legacyBottom(insets);
+            }
+            column.setPadding(side, top + Sheet.px(activity, 12), side, bottom + Sheet.px(activity, 28));
+            return insets;
+        });
+        activity.setContentView(root);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int legacyTop(WindowInsets insets) {
+        return insets.getSystemWindowInsetTop();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int legacyBottom(WindowInsets insets) {
+        return insets.getSystemWindowInsetBottom();
+    }
+
+    void clear() {
+        column.removeAllViews();
+    }
+
+    void add(View view, int topDp) {
+        column.addView(view, Sheet.wide(activity, topDp));
+    }
+
+    /** Centered spinner with a line of text, for first loads. */
+    void loading(String message) {
+        clear();
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        ProgressBar bar = new ProgressBar(activity);
+        bar.setIndeterminateTintList(ColorStateList.valueOf(Sheet.SIGNAL));
+        box.addView(bar, new LinearLayout.LayoutParams(Sheet.px(activity, 34), Sheet.px(activity, 34)));
+        android.widget.TextView text = Sheet.text(activity, message, 14, Sheet.MUTED, Sheet.MONO);
+        text.setGravity(Gravity.CENTER);
+        text.setPadding(0, Sheet.px(activity, 16), 0, 0);
+        box.addView(text);
+        column.addView(box, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Sheet.px(activity, 420)));
+    }
+}

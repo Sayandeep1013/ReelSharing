@@ -50,7 +50,7 @@ public final class InstallStatusActivity extends Activity {
     }
 
     private void show(String text) {
-        Dialog dialog = new Sheet(this).sticker("Updates", Sheet.SUN).title("ReelSharing update").message(text)
+        Dialog dialog = new Sheet(this).sticker("Updates", Sheet.SIGNAL).title("ReelSharing update").message(text)
                 .primary("Close", this::finish).create();
         dialog.setOnCancelListener(d -> finish());
         dialog.show();

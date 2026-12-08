@@ -43,7 +43,7 @@ public final class UpdateActivity extends Activity {
                         show("No newer stable Android release", "You're on version " + BuildConfig.VERSION_NAME + ".");
                         return;
                     }
-                    display(new Sheet(this).sticker("Fresh drop", Sheet.LIME)
+                    display(new Sheet(this).sticker("Fresh drop", Sheet.SIGNAL)
                             .title("ReelSharing " + result.tag.version + " is here")
                             .message("Download the signed update from ReelSharing's GitHub release. "
                                     + "Android will ask before installing it.")
@@ -63,7 +63,7 @@ public final class UpdateActivity extends Activity {
             return;
         }
         if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
-            display(new Sheet(this).sticker("One-time permission", Sheet.SUN)
+            display(new Sheet(this).sticker("One-time permission", Sheet.SIGNAL)
                     .title("Let ReelSharing install its update")
                     .message("Android requires one-time permission for this app. "
                             + "Even after granting it, you still approve the installation.")
@@ -129,13 +129,13 @@ public final class UpdateActivity extends Activity {
 
     private void show(String title, String message) {
         running = false;
-        display(new Sheet(this).sticker("Updates", Sheet.LIME).title(title).message(message)
+        display(new Sheet(this).sticker("Updates", Sheet.SIGNAL).title(title).message(message)
                 .primary("Close", this::finish));
     }
 
     private void retry(String title, String message, Runnable action) {
         running = false;
-        display(new Sheet(this).sticker("Updates", Sheet.SUN).title(title)
+        display(new Sheet(this).sticker("Updates", Sheet.SIGNAL).title(title)
                 .message(message == null ? "Check your connection and try again." : message)
                 .primary("Try again", action)
                 .secondary("Close", this::finish));

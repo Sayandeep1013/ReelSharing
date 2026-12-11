@@ -1,11 +1,14 @@
 """Offline FastAPI smoke test; run from the backend directory with PYTHONPATH=."""
 import copy
 import json
+import operator
 import os
 import pathlib
 import subprocess
 import tempfile
 import unittest
+import uuid
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 from urllib.parse import quote
 from unittest.mock import AsyncMock, patch
@@ -21,10 +24,42 @@ def setup_fixture():
         GROQ_TEXT_API_KEY="fixture", GROQ_VISION_API_KEY="fixture", JINA_API_KEY="fixture", TAVILY_API_KEY="fixture",
     )
 
+COMPARE = {"eq": operator.eq, "gt": operator.gt, "gte": operator.ge, "lt": operator.lt}
+
+def compare_key(field, value):
+    """*_at columns compare as times, whichever ISO form ('Z' or '+00:00') each side uses."""
+    if field.endswith("_at") and isinstance(value, str):
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return value
+
+def compare(field, op, want):
+    return lambda v: v is not None and COMPARE[op](compare_key(field, v), compare_key(field, want))
+
+def split_top(text):
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(text):
+        depth += (ch == "(") - (ch == ")")
+        if ch == "," and depth == 0:
+            parts.append(text[start:i]); start = i + 1
+    return parts + [text[start:]]
+
+def logic(kind, text):
+    """Row predicate for PostgREST or=(...) / and(...) filters such as a.gt."x",and(a.eq."x",b.gt."y")."""
+    tests = []
+    for part in split_top(text):
+        if part.startswith(("and(", "or(")):
+            inner_kind, inner = part.split("(", 1)
+            tests.append(logic(inner_kind, inner[:-1]))
+        else:
+            field, op, value = part.split(".", 2)
+            tests.append(lambda row, f=field, check=compare(field, op, value.strip('"')): check(row.get(f)))
+    combine = all if kind == "and" else any
+    return lambda row: combine(test(row) for test in tests)
+
 class Query:
     def __init__(self, db, name):
         self.db, self.name, self.operation, self.args = db, name, "select", None
-        self.filters, self.one, self.take, self.conflict = [], False, None, None
+        self.filters, self.one, self.take, self.conflict, self.orders = [], False, None, None, []
 
     def insert(self, args):
         self.operation, self.args = "insert", args
@@ -43,7 +78,10 @@ class Query:
         return self
 
     def select(self, *_): return self
-    def order(self, *a, **k): return self
+    def order(self, field, desc=False, **k):
+        self.orders.append((field, desc))
+        return self
+
     def eq(self, field, value):
         self.filters.append((field, lambda v, want=value: v == want))
         return self
@@ -53,7 +91,19 @@ class Query:
         return self
 
     def lt(self, field, value):
-        self.filters.append((field, lambda v, bound=value: v is not None and v < bound))
+        self.filters.append((field, compare(field, "lt", value)))
+        return self
+
+    def gt(self, field, value):
+        self.filters.append((field, compare(field, "gt", value)))
+        return self
+
+    def gte(self, field, value):
+        self.filters.append((field, compare(field, "gte", value)))
+        return self
+
+    def or_(self, filters):
+        self.filters.append((None, logic("or", filters)))
         return self
 
     def single(self):
@@ -75,20 +125,32 @@ class Query:
                 if self.name == "notes":
                     row.setdefault("user_state", "new"); row.setdefault("open_count", 0)
                     row.setdefault("next_actions", []); row.setdefault("evidence", "video")
-                row.setdefault("id", f"{self.name}-{len(table) + 1}")
+                    row.setdefault("updated_at", self.db.tick())
+                row.setdefault("id", str(uuid.uuid4()))
                 table.append(row)
                 if self.name == "notes": self.db.transitions.setdefault(row["id"], []).append(row["status"])
+            self.db.touch_parents(self.name, rows)
             return NS(data=copy.deepcopy(rows))
-        rows = [row for row in table if all(test(row.get(field)) for field, test in self.filters)]
+        rows = [row for row in table
+                if all(test(row if field is None else row.get(field)) for field, test in self.filters)]
         if self.operation == "delete":
             table[:] = [row for row in table if row not in rows]
+            self.db.touch_parents(self.name, rows)
+            if self.name == "notes":  # the notes_record_deleted trigger
+                for row in rows:
+                    Query(self.db, "deleted_notes").upsert({"user_id": row["user_id"], "note_id": row["id"],
+                        "deleted_at": self.db.tick()}, on_conflict="user_id,note_id").execute()
             return NS(data=copy.deepcopy(rows))
         if self.operation == "update":
             for row in rows:
                 row.update(copy.deepcopy(self.args))
-                if self.name == "notes" and "status" in self.args:
-                    self.db.transitions[row["id"]].append(row["status"])
+                if self.name == "notes":
+                    row["updated_at"] = self.db.tick()  # the notes_updated_at trigger
+                    if "status" in self.args: self.db.transitions[row["id"]].append(row["status"])
+            self.db.touch_parents(self.name, rows)
             return NS(data=copy.deepcopy(rows))
+        for field, desc in reversed(self.orders):
+            rows.sort(key=lambda row, f=field: (row.get(f) is None, compare_key(f, row.get(f))), reverse=desc)
         if self.name == "notes":
             rows = [{**row, "note_frames": [frame for frame in self.db.tables["note_frames"] if frame["note_id"] == row["id"]],
                 "note_tags": [tag for tag in self.db.tables["note_tags"] if tag["note_id"] == row["id"]]} for row in rows]
@@ -97,12 +159,23 @@ class Query:
 class FakeSupabase:
     def __init__(self):
         self.tables = {key: [] for key in ("notes", "note_frames", "note_tags", "note_embeddings", "user_memory",
-                                           "user_ai_keys", "user_ai_usage")}
+                                           "user_ai_keys", "user_ai_usage", "deleted_notes", "applied_ops")}
         self.free_reels_left = 5   # claim_free_reel allowance in this fixture
         self.own_keys = {}         # user_id -> [{provider, secret, status}] as get_user_ai_keys returns
         self.uploaded, self.transitions = {}, {}
         self.auth, self.storage = self, self
         self.reject_images = 0
+        self.clock = datetime.now(timezone.utc)  # the database's now(); every write moves it 1 ms
+
+    def tick(self):
+        self.clock += timedelta(milliseconds=1)
+        return self.clock.isoformat()
+
+    def touch_parents(self, name, rows):  # the note_tags / note_frames touch triggers
+        if name in ("note_tags", "note_frames"):
+            ids = {row.get("note_id") for row in rows}
+            for note in self.tables["notes"]:
+                if note["id"] in ids: note["updated_at"] = self.tick()
 
     def table(self, name): return Query(self, name)
 
@@ -495,6 +568,142 @@ class ReelEndToEnd(unittest.TestCase):
         self.assertEqual(self.client.post("/process/upload", files=files, headers=self.headers).status_code, 400)
         self.assertEqual(self.db.tables["notes"], [])
 
+class LocalFirstSync(unittest.TestCase):
+    """GET /sync/changes and POST /sync/ops (docs/local-first-sync.md)."""
+    def setUp(self):
+        self.db = FakeSupabase()
+        self.client = TestClient(app)
+        self.headers = {"Authorization": "Bearer u1"}
+        for module in (notes, process, processor, memory, ai_keys, sync):
+            p = patch.object(module, "supabase", self.db)
+            p.start(); self.addCleanup(p.stop)
+        p = patch.object(sync, "utcnow", lambda: self.db.clock)  # one clock for the server and the fake database
+        p.start(); self.addCleanup(p.stop)
+
+    def add_note(self, user="u1", **fields):
+        row = {"user_id": user, "status": "done", "title": "Saved", "original_url": "https://www.instagram.com/reel/x/"}
+        return self.db.table("notes").insert({**row, **fields}).execute().data[0]["id"]
+
+    def pull(self, cursor=None, user="u1", **params):
+        r = self.client.get("/sync/changes", headers={"Authorization": f"Bearer {user}"},
+                            params={**params, **({"cursor": cursor} if cursor else {})})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def push(self, *ops):
+        r = self.client.post("/sync/ops", headers=self.headers, json={"ops": list(ops)})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    @staticmethod
+    def op(kind, note_id, **args):
+        return {"id": str(uuid.uuid4()), "type": kind, "note_id": note_id, "args": args, "at": "2026-12-11T10:00:00Z"}
+
+    def outcomes(self, response): return [r["outcome"] for r in response["results"]]
+
+    def test_first_sync_then_only_changed_rows(self):
+        a, b = self.add_note(), self.add_note()
+        self.add_note(user="u2")
+        self.db.clock += timedelta(minutes=10)
+        first = self.pull(visit="true")
+        self.assertEqual({n["id"] for n in first["notes"]}, {a, b})
+        self.assertEqual((first["deleted"], first["more"]), ([], False))
+        self.assertEqual(first["memory"]["last_seen_at"], self.db.clock.isoformat())
+        self.assertIsNone(sync.decode_cursor(first["cursor"])[1])
+
+        self.db.clock += timedelta(minutes=10)
+        self.assertEqual(self.pull(first["cursor"])["notes"], [])
+        self.push(self.op("action_add", b, action_id="t1", text="Try it"))
+        self.client.post(f"/notes/{a}/tags", headers=self.headers, params={"tag": "later"})  # a tag change counts
+        later = self.pull(first["cursor"])
+        self.assertEqual({n["id"] for n in later["notes"]}, {a, b})
+        self.assertEqual(later["memory"], first["memory"])  # visit=false never moves visit memory
+        self.assertEqual(self.client.get("/sync/changes", headers=self.headers, params={"cursor": "nope"}).status_code, 400)
+
+    def test_pagination_returns_every_row_exactly_once(self):
+        ids = {self.add_note() for _ in range(7)}
+        for row in self.db.tables["notes"][:4]:
+            row["updated_at"] = self.db.tables["notes"][0]["updated_at"]  # ties are ordered by id
+        gone = self.add_note()
+        self.client.delete(f"/notes/{gone}", headers=self.headers)
+        seen, deleted, cursor, pages = [], [], None, 0
+        while True:
+            page = self.pull(cursor, limit=3)
+            seen += [n["id"] for n in page["notes"]]
+            deleted += page["deleted"]
+            cursor, pages = page["cursor"], pages + 1
+            if not page["more"]:
+                break
+        self.assertEqual(sorted(seen), sorted(ids))
+        self.assertEqual((pages, deleted), (3, [gone]))  # tombstones come on the first page only
+
+    def test_delete_op_leaves_a_tombstone(self):
+        a, b = self.add_note(), self.add_note()
+        self.db.clock += timedelta(minutes=10)
+        first = self.pull()
+        self.db.clock += timedelta(minutes=10)
+        deleted = self.push(self.op("delete", a))
+        self.assertEqual((self.outcomes(deleted), deleted["notes"]), (["applied"], []))
+        later = self.pull(first["cursor"])
+        self.assertEqual((later["deleted"], later["notes"]), ([a], []))
+        self.assertEqual(self.pull(user="u2")["deleted"], [])
+        self.assertEqual(self.outcomes(self.push(self.op("delete", a))), ["gone"])
+        self.assertEqual([n["id"] for n in self.pull()["notes"]], [b])
+
+    def test_replayed_batch_is_applied_once(self):
+        nid = self.add_note()
+        batch = [self.op("opened", nid), self.op("action_add", nid, action_id="todo-1", text="Bake it")]
+        self.assertEqual(self.outcomes(self.push(*batch)), ["applied", "applied"])
+        again = self.push(*batch)
+        self.assertEqual(self.outcomes(again), ["duplicate", "duplicate"])
+        [row] = again["notes"]
+        self.assertEqual((row["open_count"], row["user_state"]), (1, "opened"))
+        self.assertEqual([a["id"] for a in row["next_actions"]], ["todo-1"])
+
+        state = self.op("state", nid, user_state="archived")
+        with patch.object(sync, "_record", side_effect=RuntimeError("database down")):
+            failed = self.client.post("/sync/ops", headers=self.headers, json={"ops": [state]})
+        self.assertEqual(failed.status_code, 503)  # not recorded: the phone sends it again
+        self.assertEqual(self.outcomes(self.push(state)), ["applied"])
+
+    def test_action_add_keeps_the_phone_id_and_ticks_close_the_save(self):
+        nid = self.add_note()
+        add = self.op("action_add", nid, action_id="phone-a1", text="  Try   it ")
+        row = self.push(add)["notes"][0]
+        self.assertEqual(row["next_actions"], [{"id": "phone-a1", "text": "Try it", "done": False, "source": "user"}])
+        same = self.push({**add, "id": str(uuid.uuid4())})  # the same to-do under a new op id
+        self.assertEqual(self.outcomes(same), ["applied"])
+        self.assertEqual(len(same["notes"][0]["next_actions"]), 1)
+        bad = self.push(self.op("action_add", nid, action_id="no spaces!", text="x"))
+        self.assertEqual(self.outcomes(bad), ["rejected"])
+        done = self.push(self.op("action_done", nid, action_id="phone-a1", done=True))["notes"][0]
+        self.assertEqual(done["user_state"], "done")
+        reopened = self.push(self.op("action_done", nid, action_id="phone-a1", done=False))["notes"][0]
+        self.assertEqual(reopened["user_state"], "opened")
+        self.assertEqual(self.push(self.op("action_delete", nid, action_id="phone-a1"))["notes"][0]["next_actions"], [])
+
+    def test_gone_rejected_and_limits(self):
+        mine, theirs = self.add_note(), self.add_note(user="u2")
+        full = self.add_note(next_actions=[{"id": f"a{i}", "text": "t", "done": False} for i in range(12)])
+        result = self.push(
+            self.op("state", mine, user_state="nope"),
+            self.op("opened", str(uuid.uuid4())),
+            self.op("opened", theirs),
+            self.op("teleport", mine),
+            self.op("retry", mine),
+            self.op("action_add", full, action_id="a12", text="One more"),
+            self.op("action_done", mine, action_id="missing", done=True),
+            self.op("state", mine, user_state="archived"),
+        )
+        self.assertEqual(self.outcomes(result),
+                         ["rejected", "gone", "gone", "rejected", "rejected", "rejected", "rejected", "applied"])
+        self.assertIn("12 open to-dos", result["results"][5]["detail"])
+        self.assertEqual({n["id"] for n in result["notes"]}, {mine, full})
+        self.assertEqual(next(n for n in self.db.tables["notes"] if n["id"] == theirs)["open_count"], 0)
+        too_many = [self.op("opened", mine) for _ in range(51)]
+        self.assertEqual(self.client.post("/sync/ops", headers=self.headers, json={"ops": too_many}).status_code, 422)
+        self.assertEqual(self.client.post("/sync/ops", json={"ops": []}).status_code, 422)
+
 if __name__ == "__main__":
     from socket import socket
     # Run only local ASGI, real ffmpeg/OpenCV, and fixtures; block Python network calls.
@@ -505,7 +714,7 @@ if __name__ == "__main__":
         setup_fixture()
         from fastapi.testclient import TestClient
         from main import app
-        from routes import memory, notes, process
+        from routes import memory, notes, process, sync
         from services import ai_keys, processor
         from services.content_details import DETAILS_KEY
 

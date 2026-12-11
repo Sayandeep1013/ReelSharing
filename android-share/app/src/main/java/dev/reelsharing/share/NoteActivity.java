@@ -38,25 +38,17 @@ public final class NoteActivity extends Activity {
     private boolean loading;
 
     /** Ask, then delete a save; {@code after} runs on the UI thread once it's gone. */
-    static void confirmDelete(Activity activity, ReelClient client, String noteId, String title, Runnable after) {
+    static void confirmDelete(Activity activity, String noteId, String title, Runnable after) {
         new Sheet(activity).sticker("Delete", Sheet.SIGNAL)
                 .title("Delete this save?")
                 .message("“" + title + "” will be removed from your vault and your memory: its to-dos, "
                         + "reminders and recap. This can't be undone.")
-                .primary("Delete", () -> ReelClient.IO.execute(() -> {
-                    try {
-                        client.deleteNote(noteId);
-                        VaultCache.forget(activity, noteId);
-                        activity.runOnUiThread(() -> {
-                            if (activity.isFinishing() || activity.isDestroyed()) return;
-                            Toast.makeText(activity, "Deleted", Toast.LENGTH_SHORT).show();
-                            after.run();
-                        });
-                    } catch (Exception e) {
-                        activity.runOnUiThread(() -> Toast.makeText(activity,
-                                "Couldn't delete it. Try again.", Toast.LENGTH_SHORT).show());
-                    }
-                }))
+                .primary("Delete", () -> {
+                    // Gone from the phone at once; the server catches up in the background.
+                    Vault.get(activity).delete(noteId);
+                    Toast.makeText(activity, "Deleted", Toast.LENGTH_SHORT).show();
+                    after.run();
+                })
                 .secondary("Keep it", () -> { })
                 .create().show();
     }
@@ -77,12 +69,11 @@ public final class NoteActivity extends Activity {
         }
         // Open instantly: the copy from the last visit, or at least its title and cover
         // from the vault list, while the fresh one loads.
-        JSONObject cached = VaultCache.note(this, noteId);
-        if (cached != null) {
-            note = cached;
+        note = Vault.get(this).note(noteId);
+        if (note != null) {
             render();
         } else {
-            showSkeleton(VaultCache.row(this, noteId));
+            showSkeleton(null);   // not on the phone yet (e.g. opened from a notification)
         }
         load(true);
     }
@@ -151,49 +142,68 @@ public final class NoteActivity extends Activity {
         if (loading) return;
         loading = true;
         handler.removeCallbacks(poll);
-        final android.content.Context app = getApplicationContext();
+        final Vault vault = Vault.get(this);
         ReelClient.FETCH.execute(() -> {
             try {
-                JSONObject fresh = client.note(noteId);
-                VaultCache.saveNote(app, fresh);
-                ui(() -> { loading = false; note = fresh; render(); });
-                if (!openedSent && "done".equals(fresh.optString("status"))) {
-                    openedSent = true;
-                    try {
-                        client.markOpened(noteId);
-                        ui(() -> {
-                            if (note != null && "new".equals(note.optString("user_state"))) {
-                                try { note.put("user_state", "opened"); } catch (Exception ignored) { }
-                                render(); // drop the NEW badge now that it's been seen
-                            }
-                        });
-                    } catch (Exception ignored) { /* best effort */ }
-                }
+                vault.sync(client, false);
+                JSONObject fresh = vault.note(noteId);
+                ui(() -> {
+                    loading = false;
+                    if (fresh == null) {
+                        toast("This save was deleted.");
+                        finish();
+                        return;
+                    }
+                    if (note == null || !fresh.toString().equals(note.toString())) {
+                        note = fresh;
+                        render();
+                    } else if (Labels.inProgress(note.optString("status"))) {
+                        handler.postDelayed(poll, POLL_MS);
+                    }
+                });
             } catch (ReelClient.SignInRequired e) {
                 ui(this::finish);
             } catch (Exception e) {
                 ui(() -> {
                     loading = false;
                     if (note != null) {
-                        // Already showing the saved copy: keep it, and say it may be stale.
-                        if (first) toast("Showing your saved copy. Couldn't reach the server.");
-                        else if (Labels.inProgress(note.optString("status"))) handler.postDelayed(poll, POLL_MS * 2);
+                        // The copy on the phone is complete; keep following a save that's still processing.
+                        if (Labels.inProgress(note.optString("status"))) handler.postDelayed(poll, POLL_MS * 3);
                     } else if (first) {
                         screen.clear();
                         screen.add(backBar(), 0);
                         screen.add(Sheet.text(this, "Couldn't open this save", 30, Sheet.TEXT, Sheet.HEAD), 40);
-                        screen.add(Sheet.text(this, "The server may be waking up. Try again in a few seconds.",
-                                15, Sheet.MUTED, Sheet.BODY), 10);
+                        screen.add(Sheet.text(this, "It isn't on this phone yet and the server didn't answer. "
+                                + "Try again in a few seconds.", 15, Sheet.MUTED, Sheet.BODY), 10);
                         screen.add(Sheet.button(this, "Try again", true, v -> load(true)), 28);
-                    } else {
-                        toast("Couldn't refresh this save.");
                     }
                 });
             }
         });
     }
 
+    /** Count an open once per visit to a finished save: feeds "never opened" resurfacing. */
+    private void markOpened() {
+        if (openedSent || note == null || !"done".equals(note.optString("status"))) return;
+        openedSent = true;
+        Vault vault = Vault.get(this);
+        vault.opened(noteId);
+        JSONObject local = vault.note(noteId);
+        if (local != null) note = local;
+    }
+
+    private void reloadLocal() {
+        JSONObject local = Vault.get(this).note(noteId);
+        if (local == null) {
+            finish();
+            return;
+        }
+        note = local;
+        render();
+    }
+
     private void render() {
+        markOpened();
         int scrollY = screen.scroll.getScrollY();
         screen.clear();
         screen.add(backBar(), 0);
@@ -320,7 +330,7 @@ public final class NoteActivity extends Activity {
         TextView delete = Sheet.text(this, "Delete this save", 14, Sheet.SIGNAL, Sheet.BOLD);
         delete.setGravity(Gravity.CENTER);
         delete.setPadding(0, Sheet.px(this, 12), 0, Sheet.px(this, 12));
-        delete.setOnClickListener(v -> confirmDelete(this, client, noteId, Labels.title(note), this::finish));
+        delete.setOnClickListener(v -> confirmDelete(this, noteId, Labels.title(note), this::finish));
         return delete;
     }
 
@@ -381,21 +391,13 @@ public final class NoteActivity extends Activity {
             if (action == null) continue;
             final String actionId = action.optString("id");
             list.addView(Sheet.todoToggle(this, action.optString("text"), null, action.optBoolean("done"),
-                    (done, revert) -> ReelClient.IO.execute(() -> {
-                        try {
-                            JSONObject result = client.setActionDone(noteId, actionId, done);
-                            ui(() -> {
-                                try { action.put("done", done); } catch (Exception ignored) { } // keep the cache in step
-                                String newState = result.optString("user_state", "");
-                                if (!newState.isEmpty() && !newState.equals(note.optString("user_state"))) {
-                                    try { note.put("user_state", newState); } catch (Exception ignored) { }
-                                    render(); // ticking the last one finishes the save
-                                }
-                            });
-                        } catch (Exception e) {
-                            ui(() -> { revert.run(); toast("Couldn't save that. Try again."); });
-                        }
-                    }), false));
+                    (done, revert) -> {
+                        String before = note.optString("user_state");
+                        Vault.get(this).setActionDone(noteId, actionId, done);
+                        JSONObject local = Vault.get(this).note(noteId);
+                        if (local != null) note = local;
+                        if (!before.equals(note.optString("user_state"))) render(); // the last tick finishes the save
+                    }, false));
         }
         if (list.getChildCount() > 0) screen.add(list, 12);
 
@@ -412,48 +414,28 @@ public final class NoteActivity extends Activity {
         input.setOnEditorActionListener((view, actionId, event) -> {
             String text = input.getText().toString().trim();
             if (text.isEmpty()) return false;
-            input.setEnabled(false);
-            ReelClient.IO.execute(() -> {
-                try {
-                    JSONObject result = client.addAction(noteId, text.length() > 140 ? text.substring(0, 140) : text);
-                    ui(() -> {
-                        try { note.put("next_actions", result.optJSONArray("next_actions")); } catch (Exception ignored) { }
-                        render();
-                    });
-                } catch (Exception e) {
-                    ui(() -> { input.setEnabled(true); toast("Couldn't add that. A save can hold up to 12 to-dos."); });
-                }
-            });
+            if (!Vault.get(this).addAction(noteId, text)) {
+                toast("A save can hold up to 12 open to-dos. Tick one off first.");
+                return true;
+            }
+            reloadLocal();
             return true;
         });
         screen.add(input, 10);
     }
 
     private void setState(String state) {
-        ReelClient.IO.execute(() -> {
-            try {
-                JSONObject result = client.setState(noteId, state);
-                ui(() -> {
-                    try { note.put("user_state", result.optString("user_state", state)); } catch (Exception ignored) { }
-                    toast("archived".equals(state) ? "Archived" : "done".equals(state) ? "Marked as done ✓" : "Back in your active saves");
-                    if ("archived".equals(state)) finish(); else render();
-                });
-            } catch (Exception e) {
-                ui(() -> toast("Couldn't update this save. Try again."));
-            }
-        });
+        Vault.get(this).setState(noteId, state);
+        toast("archived".equals(state) ? "Archived" : "done".equals(state) ? "Marked as done ✓" : "Back in your active saves");
+        if ("archived".equals(state)) finish(); else reloadLocal();
     }
 
     private void retry() {
-        screen.add(Sheet.spinner(this, "Queuing it again…"), 16);
-        ReelClient.IO.execute(() -> {
-            try {
-                client.retry(noteId);
-                ui(() -> load(false));
-            } catch (Exception e) {
-                ui(() -> { toast("Couldn't retry right now."); render(); });
-            }
-        });
+        // Queued on the phone right away; it starts on the server as soon as it can be sent.
+        Vault.get(this).retry(noteId);
+        SyncJob.follow(getApplicationContext());
+        reloadLocal();
+        load(false);
     }
 
     private void ui(Runnable op) {

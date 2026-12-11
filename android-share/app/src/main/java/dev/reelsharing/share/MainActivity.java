@@ -15,6 +15,10 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
+import android.text.TextWatcher;
+import android.text.Editable;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
@@ -27,9 +31,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.Locale;
-import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
 
 /**
  * The full app behind the launcher icon: your vault on the phone. What's new since
@@ -47,9 +48,10 @@ public final class MainActivity extends Activity {
     private JSONObject recap;
     private JSONArray notes;
     private String filter = "active";
+    private String query = "";
+    private LinearLayout savesBox;
     private boolean loading;
     private boolean waitingForLogin;
-    private boolean visited;
     private int generation;
     private TextView updateBadge;
 
@@ -59,7 +61,6 @@ public final class MainActivity extends Activity {
     private int syncState = SYNC_IDLE;
     private boolean announceSync;     // show "updating…" for this load (not for quiet polls)
     private long loadStartedAt;
-    private long shownCopySavedAt;    // > 0 while the screen shows the cached copy
     private TextView syncLine;
     private TextView skeletonNote;
     private TextView skeletonTimer;
@@ -101,7 +102,9 @@ public final class MainActivity extends Activity {
             waitingForLogin = false;
             start();
         } else if (notes != null) {
-            load(false, false); // coming back from a note: pick up ticks and state changes
+            Vault.get(this).visit();   // back after 30+ minutes counts as a new visit
+            renderLocal();             // changes made inside a save show at once
+            load(true, false);         // then catch up quietly
         }
     }
 
@@ -121,21 +124,24 @@ public final class MainActivity extends Activity {
             showSignedOut();
             return;
         }
-        if (notes == null) {
-            // Open instantly on the last vault this phone saw; the server catches up.
-            VaultCache.Vault cached = VaultCache.vault(this);
-            if (cached != null) {
-                recap = cached.recap;
-                notes = cached.notes;
-                shownCopySavedAt = cached.savedAt;
-            }
+        Vault vault = Vault.get(this);
+        vault.visit();
+        SyncJob.keepFresh(getApplicationContext());
+        if (vault.ready()) {
+            // The vault lives on the phone: open instantly, and catch up without a word.
+            notes = vault.notes();
+            recap = vault.recap();
+            announceSync = false;
+            syncState = SYNC_IDLE;
+            render();
+        } else {
+            // First open on this phone: nothing to show yet, so show honest progress.
+            announceSync = true;
+            syncState = SYNC_LOADING;
+            loadStartedAt = System.currentTimeMillis();
+            showSkeleton();
         }
-        announceSync = true;
-        syncState = SYNC_LOADING;
-        loadStartedAt = System.currentTimeMillis();
-        if (notes != null) render();
-        else showSkeleton();
-        load(!visited, true);
+        load(true, true);
         askForNotifications();
     }
 
@@ -170,45 +176,42 @@ public final class MainActivity extends Activity {
         handler.removeCallbacks(tick);
         handler.postDelayed(tick, 1000);
         final int ticket = ++generation;
-        final android.content.Context app = getApplicationContext();
+        final Vault vault = Vault.get(this);
         ReelClient.FETCH.execute(this::refreshAiBanner);
         ReelClient.FETCH.execute(() -> {
             try {
-                // Both requests at once: a cold server answers them together, not one after the other.
-                Callable<JSONArray> listNotes = client::notes;
-                Future<JSONArray> listing = ReelClient.FETCH.submit(listNotes);
-                final JSONObject freshRecap;
-                try {
-                    freshRecap = client.recap(visit);
-                } catch (Exception e) {
-                    listing.cancel(true);
-                    throw e;
-                }
-                JSONArray fetched = result(listing);
-                JSONArray freshNotes = fetched == null ? new JSONArray() : fetched;
-                VaultCache.saveVault(app, freshRecap, freshNotes);
+                vault.sync(client, visit);
+                JSONArray freshNotes = vault.notes();
+                JSONObject freshRecap = vault.recap();
                 ui(() -> {
                     loadFinished();
                     if (ticket != generation) return;
-                    if (visit) visited = true;
+                    boolean changed = notes == null || recap == null || syncState != SYNC_IDLE
+                            || !freshNotes.toString().equals(notes.toString())
+                            || !freshRecap.toString().equals(recap.toString());
                     recap = freshRecap;
                     notes = freshNotes;
-                    shownCopySavedAt = 0;
                     syncState = SYNC_IDLE;
                     announceSync = false;
-                    render();
+                    if (changed && !query.isEmpty()) fillSaves();   // don't pull the keyboard away mid-search
+                    else if (changed) render();
+                    if (!changed || !query.isEmpty()) {
+                        if (anyInProgress()) handler.postDelayed(poll, POLL_MS);
+                    }
                 });
             } catch (ReelClient.SignInRequired e) {
                 ui(() -> { loadFinished(); showSignedOut(); });
             } catch (Exception e) {
                 ui(() -> {
                     loadFinished();
-                    if (notes == null) {
+                    if (!vault.ready()) {
                         message("Couldn't reach your vault",
                                 "The server didn't answer in time. Check your connection, then try again.");
                         return;
                     }
-                    // Keep showing what we have; say so honestly, with a way to retry.
+                    // Everything on the phone still works; say quietly that it's not the latest.
+                    notes = vault.notes();
+                    recap = vault.recap();
                     syncState = SYNC_FAILED;
                     announceSync = false;
                     render();
@@ -217,19 +220,18 @@ public final class MainActivity extends Activity {
         });
     }
 
+    /** Redraw from the phone's vault: instant, no network. */
+    private void renderLocal() {
+        Vault vault = Vault.get(this);
+        if (!vault.ready()) return;
+        notes = vault.notes();
+        recap = vault.recap();
+        render();
+    }
+
     private void loadFinished() {
         loading = false;
         handler.removeCallbacks(tick);
-    }
-
-    private static <T> T result(Future<T> future) throws Exception {
-        try {
-            return future.get();
-        } catch (ExecutionException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof Exception) throw (Exception) cause;
-            throw e;
-        }
     }
 
     // ── Loading feedback ───────────────────────────────────────────────────
@@ -342,12 +344,16 @@ public final class MainActivity extends Activity {
     }
 
     private String syncText(long seconds) {
-        boolean copy = shownCopySavedAt > 0;
         if (syncState == SYNC_FAILED) {
-            return (copy ? "OFFLINE · COPY FROM " + age(shownCopySavedAt) : "COULDN'T REFRESH") + " · TAP TO RETRY";
+            Vault vault = Vault.get(this);
+            long at = vault.syncedAt();
+            int waiting = vault.pending();
+            return "OFFLINE · " + (at > 0 ? "UPDATED " + age(at) : "NOT UPDATED YET")
+                    + (waiting > 0 ? " · " + waiting + (waiting == 1 ? " CHANGE" : " CHANGES") + " WAITING" : "")
+                    + " · TAP TO RETRY";
         }
-        if (seconds < 5) return copy ? "● UPDATING… · COPY FROM " + age(shownCopySavedAt) : "● UPDATING…";
-        return "● WAKING THE SERVER · " + seconds + "S" + (copy ? " · SHOWING SAVED COPY" : "");
+        if (seconds < 5) return "● UPDATING…";
+        return "● WAKING THE SERVER · " + seconds + "S";
     }
 
     private static String age(long savedAt) {
@@ -367,8 +373,7 @@ public final class MainActivity extends Activity {
             return null;
         }
         long seconds = Math.max(0, (System.currentTimeMillis() - loadStartedAt) / 1000);
-        syncLine = Sheet.text(this, syncText(seconds), 10, syncState == SYNC_FAILED ? Sheet.SIGNAL : Sheet.MUTED,
-                Sheet.MONO);
+        syncLine = Sheet.text(this, syncText(seconds), 10, Sheet.MUTED, Sheet.MONO);
         syncLine.setLetterSpacing(0.1f);
         syncLine.setSingleLine(true);
         syncLine.setEllipsize(TextUtils.TruncateAt.END);
@@ -434,8 +439,11 @@ public final class MainActivity extends Activity {
 
         addDue(recap.optJSONArray("due_reminders"));
         addTodos(recap.optJSONArray("open_actions"));
-        screen.add(filterTabs(), 30);
-        addSaves();
+        screen.add(searchBox(), 30);
+        screen.add(filterTabs(), 12);
+        savesBox = Sheet.column(this, 0);
+        screen.add(savesBox, 0);
+        fillSaves();
 
         TextView web = Sheet.text(this, "Open the full vault on the web  ↗", 13, Sheet.MUTED, Sheet.MONO);
         web.setGravity(Gravity.CENTER);
@@ -533,14 +541,11 @@ public final class MainActivity extends Activity {
             final String noteId = note.optString("id");
             final String actionId = action.optString("id");
             list.addView(Sheet.todo(this, action.optString("text"), note.optString("title"),
-                    undo -> ReelClient.IO.execute(() -> {
-                        try {
-                            client.setActionDone(noteId, actionId, true);
-                            ui(() -> toast("Done ✓"));
-                        } catch (Exception e) {
-                            ui(() -> { undo.run(); toast("Couldn't save that tick. Try again."); });
-                        }
-                    })));
+                    undo -> {
+                        Vault.get(this).setActionDone(noteId, actionId, true);
+                        toast("Done ✓");
+                        handler.postDelayed(this::renderLocal, 700);   // let the tick animation finish
+                    }));
             shown++;
         }
         screen.add(list, 12);
@@ -576,23 +581,50 @@ public final class MainActivity extends Activity {
         return tabs;
     }
 
-    private void addSaves() {
+    /** Search the vault on the phone: instant, offline, every word must match. */
+    private View searchBox() {
+        EditText box = new EditText(this);
+        box.setHint("Search your saves");
+        box.setHintTextColor(Sheet.MUTED);
+        box.setTextColor(Sheet.TEXT);
+        box.setTextSize(15);
+        box.setSingleLine(true);
+        box.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        box.setText(query);
+        int pad = Sheet.px(this, 14);
+        box.setPadding(pad, Sheet.px(this, 12), pad, Sheet.px(this, 12));
+        box.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(this, 12), Sheet.px(this, 1), Sheet.LINE));
+        box.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) {
+                query = s.toString().trim();
+                fillSaves();
+            }
+        });
+        return box;
+    }
+
+    private void fillSaves() {
+        if (savesBox == null) return;
+        savesBox.removeAllViews();
+        JSONArray source = query.isEmpty() ? notes : Vault.get(this).search(query);
         LinearLayout list = Sheet.column(this, 10);
-        for (int i = 0; i < notes.length(); i++) {
-            JSONObject note = notes.optJSONObject(i);
-            if (note != null && Labels.matches(note, filter)) list.addView(saveRow(note));
+        for (int i = 0; source != null && i < source.length(); i++) {
+            JSONObject note = source.optJSONObject(i);
+            if (note != null && (!query.isEmpty() || Labels.matches(note, filter))) list.addView(saveRow(note));
         }
         if (list.getChildCount() == 0) {
-            String empty = notes.length() == 0
-                    ? "Nothing saved yet. In Instagram, YouTube or Reddit tap Share → ReelSharing."
+            String empty = !query.isEmpty() ? "No saves match “" + query + "”."
+                    : notes.length() == 0 ? "Nothing saved yet. In Instagram, YouTube or Reddit tap Share → ReelSharing."
                     : "Nothing here. Try another tab.";
-            screen.add(Sheet.text(this, empty, 14, Sheet.MUTED, Sheet.BODY), 16);
+            savesBox.addView(Sheet.text(this, empty, 14, Sheet.MUTED, Sheet.BODY), Sheet.wide(this, 16));
             return;
         }
-        screen.add(list, 14);
+        savesBox.addView(list, Sheet.wide(this, 14));
         TextView hint = Sheet.text(this, "Long-press a save to delete it", 11, Sheet.MUTED, Sheet.MONO);
         hint.setGravity(Gravity.CENTER);
-        screen.add(hint, 12);
+        savesBox.addView(hint, Sheet.wide(this, 12));
     }
 
     /** One save: a framed cover like a film negative, then words. */
@@ -604,7 +636,7 @@ public final class MainActivity extends Activity {
         row.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(this, 14), 0, 0));
         row.setOnClickListener(v -> NoteActivity.open(this, id));
         row.setOnLongClickListener(v -> {
-            NoteActivity.confirmDelete(this, client, id, Labels.title(note), this::refresh);
+            NoteActivity.confirmDelete(this, id, Labels.title(note), this::renderLocal);
             return true;
         });
 
@@ -775,7 +807,7 @@ public final class MainActivity extends Activity {
         screen.loading("Signing out…");
         ReelClient.IO.execute(() -> {
             client.signOut();
-            ui(() -> { notes = null; recap = null; visited = false; showSignedOut(); });
+            ui(() -> { notes = null; recap = null; showSignedOut(); });
         });
     }
 

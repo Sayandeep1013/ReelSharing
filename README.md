@@ -22,7 +22,7 @@ More detail: [memory layer](docs/memory-layer.md) · [structured details](docs/c
 
 ## Android app
 
-Version **0.5.0**. [Download the APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest) · [setup and build guide](android-share/)
+Version **0.6.0**. [Download the APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest) · [setup and build guide](android-share/)
 
 <table>
   <tr>
@@ -75,6 +75,7 @@ screenshots/    Images used in this README
 
 ## Releases
 
+- **Android 0.6.0** keeps the vault in a database on the phone: it opens instantly and offline, changes are queued and uploaded in the background, a sync job keeps it fresh, and there is search on the phone. See [docs/local-first-sync.md](docs/local-first-sync.md).
 - **Android 0.5.0** brings your own AI key: the first 5 reels run on the app's keys, then each user adds their own free Groq key (website and app, ⋯ → AI keys). Keys are kept in Supabase Vault and never sent back to a client. See [docs/byok.md](docs/byok.md).
 - **Android 0.4.4** fixes sharing on Android 14 and later (0.4.3 refused every share there), opens instantly on your last vault while the server wakes up, and shows a loading skeleton instead of a spinner. Reels that come as separate video and audio streams no longer fail, so Retry works on them.
 - **Android 0.4.3** saves in the background: sharing no longer stops on a loading popup.

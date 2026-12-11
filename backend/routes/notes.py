@@ -1,7 +1,9 @@
 """
 CRUD routes for notes, tags, and search.
 All routes require a valid Supabase JWT in the Authorization header.
+Per-note changes are plain do_* functions, shared with POST /sync/ops (routes/sync.py).
 """
+import re
 from datetime import datetime
 from typing import Optional
 
@@ -17,6 +19,8 @@ from services.memory import USER_STATES, new_action, utcnow
 from services.processor import claim_retry, remove_note_files, run_pipeline, sweep_stale_jobs
 
 MAX_ACTIONS_PER_NOTE = 12
+NOTE_NOT_FOUND = "Note not found"
+ACTION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 router = APIRouter(prefix="/notes", tags=["notes"])
 
@@ -221,20 +225,18 @@ async def add_content_details(note_id: str, authorization: str = Header(...)):
     return updated
 
 
-@router.delete("/{note_id}")
-def delete_note(note_id: str, authorization: str = Header(...)):
-    user_id = _get_user_id(authorization)
-
-    # Verify ownership
-    check = supabase.table("notes").select("id").eq("id", note_id).eq("user_id", user_id).execute()
-    if not check.data:
-        raise HTTPException(status_code=404, detail="Note not found")
-
+def do_delete_note(user_id: str, note_id: str) -> dict:
+    _owned(note_id, user_id, "id")
     # Frames, transcript vectors, tags (and so every memory-layer trace: recap, to-dos,
     # related saves) are removed by ON DELETE CASCADE; the frame images need a manual sweep.
     supabase.table("notes").delete().eq("id", note_id).eq("user_id", user_id).execute()
     remove_note_files(note_id)
     return {"success": True}
+
+
+@router.delete("/{note_id}")
+def delete_note(note_id: str, authorization: str = Header(...)):
+    return do_delete_note(_get_user_id(authorization), note_id)
 
 
 @router.post("/{note_id}/tags")
@@ -286,10 +288,7 @@ def update_category(note_id: str, category: str, authorization: str = Header(...
 
 # ── Processing recovery ────────────────────────────────────────────────────
 
-@router.post("/{note_id}/retry")
-def retry_note(note_id: str, background_tasks: BackgroundTasks, authorization: str = Header(...)):
-    """Re-run a failed link note (blocked fetch, interrupted job, AI outage)."""
-    user_id = _get_user_id(authorization)
+def do_retry(user_id: str, note_id: str, background_tasks: BackgroundTasks) -> dict:
     note = _owned(note_id, user_id, "status, original_url")
     if not note.get("original_url"):
         raise HTTPException(status_code=422, detail="Uploaded files aren't kept after processing. Upload the file again.")
@@ -299,12 +298,18 @@ def retry_note(note_id: str, background_tasks: BackgroundTasks, authorization: s
     return {"note_id": note_id, "status": "pending"}
 
 
+@router.post("/{note_id}/retry")
+def retry_note(note_id: str, background_tasks: BackgroundTasks, authorization: str = Header(...)):
+    """Re-run a failed link note (blocked fetch, interrupted job, AI outage)."""
+    return do_retry(_get_user_id(authorization), note_id, background_tasks)
+
+
 # ── Memory layer: per-note state ───────────────────────────────────────────
 
 def _owned(note_id: str, user_id: str, columns: str) -> dict:
     result = supabase.table("notes").select(columns).eq("id", note_id).eq("user_id", user_id).limit(1).execute()
     if not result.data:
-        raise HTTPException(status_code=404, detail="Note not found")
+        raise HTTPException(status_code=404, detail=NOTE_NOT_FOUND)
     return result.data[0]
 
 
@@ -313,16 +318,35 @@ def _save(note_id: str, user_id: str, fields: dict) -> dict:
     return (result.data or [fields])[0]
 
 
-@router.post("/{note_id}/opened")
-def mark_opened(note_id: str, authorization: str = Header(...)):
-    """Called when the user opens a note: feeds 'never opened' resurfacing."""
-    user_id = _get_user_id(authorization)
+def do_mark_opened(user_id: str, note_id: str) -> dict:
     note = _owned(note_id, user_id, "user_state, open_count, status")
     fields = {"last_opened_at": utcnow().isoformat(), "open_count": (note.get("open_count") or 0) + 1}
     if note.get("user_state") == "new" and note.get("status") == "done":
         fields["user_state"] = "opened"
     saved = _save(note_id, user_id, fields)
     return {"user_state": saved.get("user_state"), "open_count": saved.get("open_count")}
+
+
+@router.post("/{note_id}/opened")
+def mark_opened(note_id: str, authorization: str = Header(...)):
+    """Called when the user opens a note: feeds 'never opened' resurfacing."""
+    return do_mark_opened(_get_user_id(authorization), note_id)
+
+
+def do_update_memory(user_id: str, note_id: str, changes: dict) -> dict:
+    """changes holds user_state and/or remind_at (a datetime or None)."""
+    _owned(note_id, user_id, "id")
+    fields = {}
+    if "user_state" in changes:
+        if changes["user_state"] not in USER_STATES:
+            raise HTTPException(status_code=400, detail=f"user_state must be one of {', '.join(USER_STATES)}")
+        fields["user_state"] = changes["user_state"]
+    if "remind_at" in changes:
+        fields["remind_at"] = changes["remind_at"].isoformat() if changes["remind_at"] else None
+    if not fields:
+        raise HTTPException(status_code=400, detail="Nothing to update")
+    saved = _save(note_id, user_id, fields)
+    return {"user_state": saved.get("user_state"), "remind_at": saved.get("remind_at")}
 
 
 class MemoryUpdate(BaseModel):
@@ -335,18 +359,7 @@ class MemoryUpdate(BaseModel):
 def update_memory(note_id: str, body: MemoryUpdate, authorization: str = Header(...)):
     """Mark done / archived / back to active, and set or clear a reminder."""
     user_id = _get_user_id(authorization)
-    _owned(note_id, user_id, "id")
-    fields = {}
-    if "user_state" in body.model_fields_set:
-        if body.user_state not in USER_STATES:
-            raise HTTPException(status_code=400, detail=f"user_state must be one of {', '.join(USER_STATES)}")
-        fields["user_state"] = body.user_state
-    if "remind_at" in body.model_fields_set:
-        fields["remind_at"] = body.remind_at.isoformat() if body.remind_at else None
-    if not fields:
-        raise HTTPException(status_code=400, detail="Nothing to update")
-    saved = _save(note_id, user_id, fields)
-    return {"user_state": saved.get("user_state"), "remind_at": saved.get("remind_at")}
+    return do_update_memory(user_id, note_id, {name: getattr(body, name) for name in body.model_fields_set})
 
 
 class ActionCreate(BaseModel):
@@ -358,14 +371,17 @@ class ActionUpdate(BaseModel):
     text: Optional[str] = Field(default=None, min_length=1, max_length=140)
 
 
-@router.post("/{note_id}/actions")
-def add_action(note_id: str, body: ActionCreate, authorization: str = Header(...)):
-    user_id = _get_user_id(authorization)
+def do_add_action(user_id: str, note_id: str, text: str, action_id: str | None = None) -> dict:
+    """action_id: kept when the phone made the to-do offline; adding the same id twice is a no-op."""
+    if action_id is not None and not (isinstance(action_id, str) and ACTION_ID.fullmatch(action_id)):
+        raise HTTPException(status_code=400, detail="action_id must be 1-64 letters, digits, '-' or '_'")
     note = _owned(note_id, user_id, "next_actions")
-    action = new_action(body.text, source="user")
+    actions = list(note.get("next_actions") or [])
+    if action_id and any(isinstance(a, dict) and a.get("id") == action_id for a in actions):
+        return {"next_actions": actions}
+    action = new_action(text, source="user", action_id=action_id)
     if not action:
         raise HTTPException(status_code=400, detail="Action text cannot be empty")
-    actions = list(note.get("next_actions") or [])
     if len(actions) >= MAX_ACTIONS_PER_NOTE:
         finished = next((a for a in actions if isinstance(a, dict) and a.get("done")), None)
         if finished is None:
@@ -376,38 +392,50 @@ def add_action(note_id: str, body: ActionCreate, authorization: str = Header(...
     return {"next_actions": actions}
 
 
-# POST is accepted too: Android's HttpURLConnection cannot send PATCH.
-@router.api_route("/{note_id}/actions/{action_id}", methods=["PATCH", "POST"])
-def update_action(note_id: str, action_id: str, body: ActionUpdate, authorization: str = Header(...)):
-    user_id = _get_user_id(authorization)
+@router.post("/{note_id}/actions")
+def add_action(note_id: str, body: ActionCreate, authorization: str = Header(...)):
+    return do_add_action(_get_user_id(authorization), note_id, body.text)
+
+
+def do_update_action(user_id: str, note_id: str, action_id: str,
+                     done: bool | None = None, text: str | None = None) -> dict:
     note = _owned(note_id, user_id, "next_actions, user_state")
     actions = list(note.get("next_actions") or [])
     target = next((a for a in actions if isinstance(a, dict) and a.get("id") == action_id), None)
     if target is None:
         raise HTTPException(status_code=404, detail="Action not found")
     was_done = bool(target.get("done"))
-    if body.done is not None:
-        target["done"] = body.done
-    if body.text is not None:
-        target["text"] = " ".join(body.text.split())[:140]
+    if done is not None:
+        target["done"] = done
+    if text is not None:
+        target["text"] = " ".join(text.split())[:140]
     fields = {"next_actions": actions}
     state = note.get("user_state")
-    if body.done is True and not was_done and state != "archived" \
+    if done is True and not was_done and state != "archived" \
             and all(a.get("done") for a in actions if isinstance(a, dict)):
         fields["user_state"] = "done"    # ticking the last open to-do finishes the save
-    elif body.done is False and was_done and state == "done":
+    elif done is False and was_done and state == "done":
         fields["user_state"] = "opened"  # unticking reopens it
     saved = _save(note_id, user_id, fields)
     return {"next_actions": actions, "user_state": saved.get("user_state")}
 
 
-@router.delete("/{note_id}/actions/{action_id}")
-def delete_action(note_id: str, action_id: str, authorization: str = Header(...)):
-    user_id = _get_user_id(authorization)
+# POST is accepted too: Android's HttpURLConnection cannot send PATCH.
+@router.api_route("/{note_id}/actions/{action_id}", methods=["PATCH", "POST"])
+def update_action(note_id: str, action_id: str, body: ActionUpdate, authorization: str = Header(...)):
+    return do_update_action(_get_user_id(authorization), note_id, action_id, body.done, body.text)
+
+
+def do_delete_action(user_id: str, note_id: str, action_id: str) -> dict:
     note = _owned(note_id, user_id, "next_actions")
     actions = [a for a in (note.get("next_actions") or []) if not (isinstance(a, dict) and a.get("id") == action_id)]
     _save(note_id, user_id, {"next_actions": actions})
     return {"next_actions": actions}
+
+
+@router.delete("/{note_id}/actions/{action_id}")
+def delete_action(note_id: str, action_id: str, authorization: str = Header(...)):
+    return do_delete_action(_get_user_id(authorization), note_id, action_id)
 
 
 @router.get("/{note_id}/related")

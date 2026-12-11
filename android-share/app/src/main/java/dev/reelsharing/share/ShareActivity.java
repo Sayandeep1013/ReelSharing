@@ -214,11 +214,11 @@ public final class ShareActivity extends Activity {
     }
 
     private void showHome() {
-        // The last recap this phone saw shows at once; a fresh one replaces it if it differs.
-        VaultCache.Vault cached = VaultCache.vault(this);
-        final String shown = cached == null ? null : cached.recap.toString();
-        if (cached != null) {
-            renderHome(cached.recap);
+        // The vault on the phone answers at once; a quiet sync updates it if anything changed.
+        final Vault vault = Vault.get(this);
+        final String shown = vault.ready() ? vault.recap().toString() : null;
+        if (shown != null) {
+            renderHome(vault.recap());
         } else {
             display(new Sheet(this).sticker("Your vault", Sheet.SIGNAL)
                     .view(Sheet.spinner(this, "Remembering what you saved…"))
@@ -226,7 +226,8 @@ public final class ShareActivity extends Activity {
         }
         ReelClient.FETCH.execute(() -> {
             try {
-                JSONObject recap = client.recap();
+                vault.sync(client, false);
+                JSONObject recap = vault.recap();
                 ui(() -> { if (!recap.toString().equals(shown)) renderHome(recap); });
             } catch (ReelClient.SignInRequired e) {
                 ui(this::showAccount);
@@ -270,17 +271,10 @@ public final class ShareActivity extends Activity {
             final String noteId = note.optString("id");
             final String actionId = action.optString("id");
             list.addView(Sheet.todo(this, action.optString("text"), note.optString("title"),
-                    undo -> ReelClient.IO.execute(() -> {
-                        try {
-                            client.completeAction(noteId, actionId);
-                            ui(() -> toast("Nice. Done ✓"));
-                        } catch (Exception e) {
-                            ui(() -> {
-                                undo.run(); // the server still has it open: show that honestly
-                                toast("Couldn't save that tick. Try again.");
-                            });
-                        }
-                    })));
+                    undo -> {
+                        Vault.get(this).setActionDone(noteId, actionId, true);
+                        toast("Nice. Done ✓");
+                    }));
         }
         return list.getChildCount() == 0 ? null : list;
     }

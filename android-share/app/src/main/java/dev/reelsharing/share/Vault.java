@@ -31,6 +31,9 @@ final class Vault {
     private static final long SESSION_GAP = 30 * 60 * 1000L;   // same rule as the server's visits
     private static final int MAX_ACTIONS = 12;
     private static final Object SYNC = new Object();
+    private static final String COLLECTIONS = "collections";
+    private static final String ALIASES = "collection_aliases";   // [[phone id, server id], ...]
+    private static final java.util.concurrent.atomic.AtomicLong VERSION = new java.util.concurrent.atomic.AtomicLong();
     private static Vault instance;
 
     private final Context context;
@@ -125,6 +128,14 @@ final class Vault {
     /** True once the vault has been downloaded at least once on this phone. */
     boolean ready() {
         return meta("cursor") != null || pending() > 0 || count() > 0;
+    }
+
+    /**
+     * Moves on whenever the vault's contents change (a local change, a pull, a push's answer),
+     * so an open screen can tell that it should redraw.
+     */
+    static long version() {
+        return VERSION.get();
     }
 
     /** When the last complete sync finished (epoch ms), or 0. */
@@ -229,69 +240,97 @@ final class Vault {
         return out;
     }
 
+    /**
+     * One collection by id. An id the server replaced (it merged a collection made on this
+     * phone into a same-named one) still finds it, so a screen opened before the sync works.
+     */
     JSONObject collection(String id) {
+        String current = resolveCollection(id);
+        if (current == null) return null;
         JSONArray list = storedCollections();
         for (int i = 0; i < list.length(); i++) {
             JSONObject c = list.optJSONObject(i);
-            if (c != null && id.equals(c.optString("id"))) return c;
+            if (c != null && current.equals(c.optString("id"))) return c;
         }
         return null;
     }
 
     /** Saves in one collection, newest first. */
     JSONArray notesIn(String collectionId) {
+        String current = resolveCollection(collectionId);
         JSONArray all = notes();
         JSONArray out = new JSONArray();
-        for (int i = 0; i < all.length(); i++) {
+        for (int i = 0; current != null && i < all.length(); i++) {
             JSONObject note = all.optJSONObject(i);
-            if (note != null && collectionIds(note).contains(collectionId)) out.put(note);
+            if (note != null && collectionIds(note).contains(current)) out.put(note);
         }
         return out;
     }
 
     static List<String> collectionIds(JSONObject note) {
-        List<String> ids = new ArrayList<>();
-        JSONArray links = note == null ? null : note.optJSONArray("note_collections");
-        for (int i = 0; links != null && i < links.length(); i++) {
-            JSONObject link = links.optJSONObject(i);
-            String id = link == null ? "" : link.optString("collection_id");
-            if (!id.isEmpty() && !ids.contains(id)) ids.add(id);
-        }
-        return ids;
+        return CollectionRules.ids(note);
     }
 
-    /** The id of the collection called {@code name}, made on the phone if there is none yet. */
+    /**
+     * The id of the collection called {@code name}, made on the phone if there is none yet.
+     * Null for a name that is blank once cleaned, or for a new name past the limit of 80
+     * (the server would refuse it, and the collection would vanish at the next sync).
+     */
     String createCollection(String name) {
         String clean = cleanName(name);
-        JSONObject existing = byName(clean);
+        if (clean.isEmpty()) return null;
+        JSONArray list = storedCollections();
+        JSONObject existing = CollectionRules.find(list, clean);
         if (existing != null) return existing.optString("id");
+        if (list.length() >= CollectionRules.MAX_COLLECTIONS) return null;
         String id = UUID.randomUUID().toString();
         change("collection_create", "", put(put(new JSONObject(), "collection_id", id), "name", clean));
         return id;
     }
 
+    /** The name goes along, so the server can still find or make the collection if it doesn't know the id. */
     void addToCollection(String noteId, String collectionId) {
-        JSONObject c = collection(collectionId);
-        change("collection_add", noteId, put(put(new JSONObject(), "collection_id", collectionId),
-                "name", c == null ? "" : c.optString("name")));
+        addToCollection(noteId, collectionId, null);
+    }
+
+    /** fallbackName: sent as the name when the phone doesn't know this collection id. */
+    void addToCollection(String noteId, String collectionId, String fallbackName) {
+        String id = resolveCollection(collectionId);
+        if (id == null || id.isEmpty()) return;
+        JSONObject c = collection(id);
+        String name = c != null ? c.optString("name") : cleanName(fallbackName);
+        change("collection_add", noteId, put(put(new JSONObject(), "collection_id", id), "name", name));
     }
 
     void removeFromCollection(String noteId, String collectionId) {
-        change("collection_remove", noteId, put(new JSONObject(), "collection_id", collectionId));
+        String id = resolveCollection(collectionId);
+        if (id == null || id.isEmpty()) return;
+        change("collection_remove", noteId, put(new JSONObject(), "collection_id", id));
     }
 
-    /** False when another collection already has that name. */
+    /**
+     * False when another collection already has that name (matched as the server matches), or
+     * when the name is blank once cleaned.
+     */
     boolean renameCollection(String collectionId, String name) {
+        String id = resolveCollection(collectionId);
         String clean = cleanName(name);
-        JSONObject other = byName(clean);
-        if (other != null && !collectionId.equals(other.optString("id"))) return false;
-        change("collection_rename", "", put(put(new JSONObject(), "collection_id", collectionId), "name", clean));
+        if (id == null || id.isEmpty() || clean.isEmpty()) return false;  // no name left once cleaned
+        if (CollectionRules.find(CollectionRules.without(storedCollections(), id), clean) != null) return false;
+        change("collection_rename", "", put(put(new JSONObject(), "collection_id", id), "name", clean));
         return true;
     }
 
     /** The collection goes; its saves stay. */
     void deleteCollection(String collectionId) {
-        change("collection_delete", "", put(new JSONObject(), "collection_id", collectionId));
+        String id = resolveCollection(collectionId);
+        if (id == null || id.isEmpty()) return;
+        change("collection_delete", "", put(new JSONObject(), "collection_id", id));
+    }
+
+    private String resolveCollection(String id) {
+        if (id == null) return null;
+        return CollectionRules.resolve(storedArray(ALIASES), id);
     }
 
     /** Saves that share collections, tags or a category with this one: worked out on the phone. */
@@ -332,37 +371,58 @@ final class Vault {
         return out;
     }
 
+    /** The same cleaning as the server's normalize_name (CollectionRules). */
     static String cleanName(String name) {
-        String clean = name == null ? "" : name.trim().replaceAll("\\s+", " ").replaceAll("^[\"'#]+|[\"']+$", "");
-        if (!clean.isEmpty() && clean.equals(clean.toLowerCase(Locale.ROOT))) {
-            clean = clean.substring(0, 1).toUpperCase(Locale.ROOT) + clean.substring(1);
-        }
-        return clean.length() > 40 ? clean.substring(0, 40).trim() : clean;
+        return CollectionRules.cleanName(name);
     }
 
-    /** "Recipe", "recipes " and "Recipes" are one collection (the server matches the same way). */
+    /** "Recipe", "recipes " and "Recipes" are one collection (the server's same_name, ported). */
     static boolean sameName(String a, String b) {
-        return nameKey(a).equals(nameKey(b));
+        return CollectionRules.sameName(a, b);
     }
 
-    private static String nameKey(String name) {
-        String key = cleanName(name).toLowerCase(Locale.ROOT);
-        if (key.endsWith("es") && key.length() > 4) return key.substring(0, key.length() - 2);
-        if (key.endsWith("s") && key.length() > 3) return key.substring(0, key.length() - 1);
-        return key;
+    /**
+     * The collections without counting saves: cheap, no save is read. A "count" field, where
+     * present, is the server's at the last pull; {@link #collections()} counts on the phone.
+     */
+    JSONArray storedCollections() {
+        return storedArray(COLLECTIONS);
     }
 
-    private JSONObject byName(String name) {
-        JSONArray list = storedCollections();
-        for (int i = 0; i < list.length(); i++) {
-            JSONObject c = list.optJSONObject(i);
-            if (c != null && sameName(name, c.optString("name"))) return c;
+    /**
+     * A collections list straight from the server (a command box answer), shown at once: the
+     * collection changes still waiting in the outbox are applied on top, as a pull does.
+     */
+    void adoptCollections(JSONArray list) {
+        if (list == null) return;
+        // Not under the SYNC lock: the UI thread would wait for a whole sync. A pull that lands
+        // later with an older list is corrected by the next one.
+        SQLiteDatabase db = helper.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            putCollections(db, rebaseCollections(list));
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
         }
-        return null;
+        VERSION.incrementAndGet();
     }
 
-    private JSONArray storedCollections() {
-        String raw = meta("collections");
+    /** The server's list with the waiting create, rename and delete ops applied on top. */
+    private JSONArray rebaseCollections(JSONArray list) {
+        JSONArray out = list;
+        for (String[] op : ops("SELECT op_id, type, note_id, args, at FROM outbox WHERE note_id = '' ORDER BY seq", null)) {
+            try {
+                out = CollectionRules.applyToList(out, op[1], new JSONObject(op[3]));
+            } catch (JSONException ignored) {
+                // A stored op is always valid JSON; skip it if not.
+            }
+        }
+        return out;
+    }
+
+    private JSONArray storedArray(String key) {
+        String raw = meta(key);
         if (raw == null) return new JSONArray();
         try {
             return new JSONArray(raw);
@@ -371,26 +431,27 @@ final class Vault {
         }
     }
 
-    /** A collection-level change (create, rename, delete) on the phone's list. */
-    private static JSONArray applyToCollections(JSONArray list, String type, JSONObject args) throws JSONException {
-        String id = args.optString("collection_id");
-        JSONArray out = new JSONArray();
-        boolean found = false;
-        for (int i = 0; i < list.length(); i++) {
-            JSONObject c = list.optJSONObject(i);
-            if (c == null) continue;
-            if (id.equals(c.optString("id"))) {
-                found = true;
-                if ("collection_delete".equals(type)) continue;
-                if ("collection_rename".equals(type)) c.put("name", args.optString("name"));
+    /** Store a new collections list; saves in a collection whose name changed get new search words. */
+    private void putCollections(SQLiteDatabase db, JSONArray list) {
+        JSONArray before = storedCollections();
+        putMeta(db, COLLECTIONS, list.toString());
+        reindex(db, CollectionRules.changedNames(before, list));
+    }
+
+    /** Search finds saves by their collections' names, so a rename re-stores the saves in it. */
+    private void reindex(SQLiteDatabase db, java.util.Set<String> changed) {
+        if (changed.isEmpty()) return;
+        JSONArray all = notes();
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject note = all.optJSONObject(i);
+            if (note == null) continue;
+            for (String id : collectionIds(note)) {
+                if (changed.contains(id)) {
+                    store(db, note);
+                    break;
+                }
             }
-            out.put(c);
         }
-        if ("collection_create".equals(type) && !found) {
-            out.put(new JSONObject().put("id", id).put("name", args.optString("name"))
-                    .put("emoji", JSONObject.NULL).put("source", "user"));
-        }
-        return out;
     }
 
     private void change(String type, String noteId, JSONObject args) {
@@ -399,13 +460,11 @@ final class Vault {
         try {
             if (noteId.isEmpty()) {
                 // A change to a collection itself: update the list, and drop a deleted one from its saves.
-                try {
-                    putMeta(db, "collections", applyToCollections(storedCollections(), type, args).toString());
-                } catch (JSONException ignored) { }
                 if ("collection_delete".equals(type)) {
                     JSONArray members = notesIn(args.optString("collection_id"));
                     for (int i = 0; i < members.length(); i++) store(db, apply(members.optJSONObject(i), type, args));
                 }
+                putCollections(db, CollectionRules.applyToList(storedCollections(), type, args));
             } else {
                 JSONObject note = note(noteId);
                 if (note != null) {
@@ -425,6 +484,7 @@ final class Vault {
         } finally {
             db.endTransaction();
         }
+        VERSION.incrementAndGet();
         SyncJob.schedule(context);
     }
 
@@ -488,29 +548,10 @@ final class Vault {
                 }
                 case "delete":
                     return null;
-                case "collection_add": {
-                    String id = args.optString("collection_id");
-                    if (Vault.collectionIds(note).contains(id)) return note;
-                    JSONArray links = note.optJSONArray("note_collections");
-                    if (links == null) {
-                        links = new JSONArray();
-                        note.put("note_collections", links);
-                    }
-                    links.put(new JSONObject().put("collection_id", id));
-                    return note;
-                }
+                case "collection_add":
                 case "collection_remove":
-                case "collection_delete": {
-                    JSONArray links = note.optJSONArray("note_collections");
-                    JSONArray kept = new JSONArray();
-                    for (int i = 0; links != null && i < links.length(); i++) {
-                        JSONObject link = links.optJSONObject(i);
-                        if (link != null && !args.optString("collection_id").equals(link.optString("collection_id"))) {
-                            kept.put(link);
-                        }
-                    }
-                    return note.put("note_collections", kept);
-                }
+                case "collection_delete":
+                    return CollectionRules.applyToNote(note, type, args);
                 case "retry":
                     if (!"failed".equals(note.optString("status"))) return note;
                     return note.put("status", "pending").put("status_message", "Queued for retry...")
@@ -554,26 +595,42 @@ final class Vault {
                         // block every later change. The next pull shows the server's truth.
                         Log.e(TAG, "Sync: server refused a batch (HTTP " + e.status + "), dropping it");
                         for (String[] op : batch) forgetOp(op[0]);
+                        // Those changes are still shown on their saves, and a delta pull only brings
+                        // saves that changed on the server: download everything once to undo them.
+                        putMeta("cursor", null);
                         continue;
                     }
                     throw e;
                 }
                 JSONArray results = answer.optJSONArray("results");
-                for (int i = 0; results != null && i < results.length(); i++) {
-                    JSONObject result = results.optJSONObject(i);
-                    if (result == null) continue;
-                    String outcome = result.optString("outcome");
-                    if ("gone".equals(outcome) || "rejected".equals(outcome)) {
-                        Log.w(TAG, "Sync: change " + outcome + ": " + result.optString("detail"));
-                    }
-                    forgetOp(result.optString("id"));
-                }
                 JSONArray rows = answer.optJSONArray("notes");
                 SQLiteDatabase db = helper.getWritableDatabase();
-                for (int i = 0; rows != null && i < rows.length(); i++) {
-                    JSONObject row = rows.optJSONObject(i);
-                    if (row != null) storeServerRow(db, row);
+                db.beginTransaction();
+                try {
+                    for (int i = 0; results != null && i < results.length(); i++) {
+                        JSONObject result = results.optJSONObject(i);
+                        if (result == null) continue;
+                        String outcome = result.optString("outcome");
+                        if ("gone".equals(outcome) || "rejected".equals(outcome)) {
+                            Log.w(TAG, "Sync: change " + outcome + ": " + result.optString("detail"));
+                        }
+                        forgetOp(result.optString("id"));
+                    }
+                    // A collection made here may live under another id on the server (merged into a
+                    // same-named one, or the id was taken): move everything on the phone to it.
+                    for (java.util.Map.Entry<String, String> merged : CollectionRules.merges(ops, results).entrySet()) {
+                        mergeCollection(db, merged.getKey(), merged.getValue());
+                    }
+                    // A rejected or gone change is undone here: the server's row replaces the local one.
+                    for (int i = 0; rows != null && i < rows.length(); i++) {
+                        JSONObject row = rows.optJSONObject(i);
+                        if (row != null) storeServerRow(db, row);
+                    }
+                    db.setTransactionSuccessful();
+                } finally {
+                    db.endTransaction();
                 }
+                VERSION.incrementAndGet();
                 if (results == null || results.length() == 0) return;  // nothing confirmed: don't spin
             }
         }
@@ -596,15 +653,9 @@ final class Vault {
                     }
                     adoptServerVisit(page.optJSONObject("memory"));
                 }
+                // The whole list comes on every page; each replaces the last, with waiting ops on top.
                 JSONArray collections = page.optJSONArray("collections");
-                if (collections != null) {
-                    for (String[] op : ops("SELECT op_id, type, note_id, args, at FROM outbox WHERE note_id = '' ORDER BY seq", null)) {
-                        try {
-                            collections = applyToCollections(collections, op[1], new JSONObject(op[3]));
-                        } catch (JSONException ignored) { }
-                    }
-                    putMeta(db, "collections", collections.toString());
-                }
+                if (collections != null) putCollections(db, rebaseCollections(collections));
                 JSONArray rows = page.optJSONArray("notes");
                 for (int i = 0; rows != null && i < rows.length(); i++) {
                     JSONObject row = rows.optJSONObject(i);
@@ -614,12 +665,44 @@ final class Vault {
             } finally {
                 db.endTransaction();
             }
+            VERSION.incrementAndGet();
             cursor = page.optString("cursor", cursor);
             first = false;
             if (!page.optBoolean("more")) break;
         }
         putMeta("cursor", cursor);
         putMeta("synced_at", String.valueOf(System.currentTimeMillis()));
+    }
+
+    /**
+     * The server keeps collection {@code from} (made on this phone) as {@code to}: waiting ops,
+     * the list and the saves' links move to {@code to}, and {@code from} is remembered so a
+     * screen still holding it finds the collection. A waiting delete of {@code from} is dropped:
+     * it was meant for the phone's new collection, not the existing one it was merged into.
+     */
+    private void mergeCollection(SQLiteDatabase db, String from, String to) {
+        for (String[] op : ops("SELECT op_id, type, note_id, args, at FROM outbox WHERE args LIKE ? ORDER BY seq",
+                new String[]{"%" + from + "%"})) {
+            try {
+                JSONObject next = CollectionRules.rewriteOp(op[1], new JSONObject(op[3]), from, to);
+                if (next == null) {
+                    forgetOp(op[0]);
+                } else {
+                    ContentValues args = new ContentValues();
+                    args.put("args", next.toString());
+                    db.update("outbox", args, "op_id = ?", new String[]{op[0]});
+                }
+            } catch (JSONException ignored) {
+                // A stored op is always valid JSON; leave it if not.
+            }
+        }
+        putCollections(db, CollectionRules.rewriteList(storedCollections(), from, to));
+        JSONArray all = notes();
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject note = all.optJSONObject(i);
+            if (note != null && CollectionRules.rewriteNote(note, from, to)) store(db, note);
+        }
+        putMeta(db, ALIASES, CollectionRules.remember(storedArray(ALIASES), from, to).toString());
     }
 
     /** A fresh install still knows your last visit from the server (and so from the website). */
@@ -705,6 +788,7 @@ final class Vault {
                 db.endTransaction();
             }
         }
+        VERSION.incrementAndGet();
     }
 
     // ── Small helpers ─────────────────────────────────────────────────────

@@ -2,7 +2,7 @@
 
 The ReelSharing Android app: your vault in your pocket, plus **Save to ReelSharing** in Android's Share menu. It uses the same Google account, vault and processing server as the [web app](https://reel-sharing.vercel.app). It does not run an Instagram bot or read your DMs.
 
-**Current version: 0.7.0.** [Download the latest signed APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest).
+**Current version: 0.7.1.** [Download the latest signed APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest).
 
 ![Vault, a save, the share popup and delete](../screenshots/readme/android-overview.png)
 

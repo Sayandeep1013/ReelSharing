@@ -47,6 +47,8 @@ public final class MainActivity extends Activity {
     private Screen screen;
     private JSONObject recap;
     private JSONArray notes;
+    private JSONArray collections;              // as drawn in the strip, with counts
+    private java.util.Map<String, String> collectionNames;
     private String filter = "active";
     private String query = "";
     private LinearLayout savesBox;
@@ -131,6 +133,7 @@ public final class MainActivity extends Activity {
             // The vault lives on the phone: open instantly, and catch up without a word.
             notes = vault.notes();
             recap = vault.recap();
+            collections = vault.collections();
             announceSync = false;
             syncState = SYNC_IDLE;
             render();
@@ -183,14 +186,16 @@ public final class MainActivity extends Activity {
                 vault.sync(client, visit);
                 JSONArray freshNotes = vault.notes();
                 JSONObject freshRecap = vault.recap();
+                JSONArray freshCollections = vault.collections();
                 ui(() -> {
                     loadFinished();
                     if (ticket != generation) return;
-                    boolean changed = notes == null || recap == null || syncState != SYNC_IDLE
-                            || !freshNotes.toString().equals(notes.toString())
-                            || !freshRecap.toString().equals(recap.toString());
+                    // A rename or delete elsewhere changes only the collections, not a save.
+                    boolean changed = syncState != SYNC_IDLE || differs(freshNotes, freshRecap, freshCollections);
                     recap = freshRecap;
                     notes = freshNotes;
+                    collections = freshCollections;
+                    collectionNames = null;
                     syncState = SYNC_IDLE;
                     announceSync = false;
                     if (changed && !query.isEmpty()) fillSaves();   // don't pull the keyboard away mid-search
@@ -212,6 +217,7 @@ public final class MainActivity extends Activity {
                     // Everything on the phone still works; say quietly that it's not the latest.
                     notes = vault.notes();
                     recap = vault.recap();
+                    collections = vault.collections();
                     syncState = SYNC_FAILED;
                     announceSync = false;
                     render();
@@ -220,13 +226,29 @@ public final class MainActivity extends Activity {
         });
     }
 
-    /** Redraw from the phone's vault: instant, no network. */
+    /** Redraw from the phone's vault: instant, no network. Nothing changed: nothing moves. */
     private void renderLocal() {
         Vault vault = Vault.get(this);
         if (!vault.ready()) return;
-        notes = vault.notes();
-        recap = vault.recap();
-        render();
+        JSONArray freshNotes = vault.notes();
+        JSONObject freshRecap = vault.recap();
+        JSONArray freshCollections = vault.collections();
+        boolean changed = differs(freshNotes, freshRecap, freshCollections);
+        notes = freshNotes;
+        recap = freshRecap;
+        collections = freshCollections;
+        if (changed) {
+            collectionNames = null;
+            render();
+        }
+    }
+
+    /** True when the vault differs from what's on screen (saves, recap, or the collections strip). */
+    private boolean differs(JSONArray freshNotes, JSONObject freshRecap, JSONArray freshCollections) {
+        return notes == null || recap == null || collections == null
+                || !freshNotes.toString().equals(notes.toString())
+                || !freshRecap.toString().equals(recap.toString())
+                || !freshCollections.toString().equals(collections.toString());
     }
 
     private void loadFinished() {
@@ -365,19 +387,21 @@ public final class MainActivity extends Activity {
         return (hours / 24) + " D AGO";
     }
 
-    /** Under the header while the shown vault isn't fresh from the server yet. */
+    /** Under the header while the shown vault isn't fresh from the server yet; an empty slot otherwise. */
     private View syncStatus() {
         boolean show = (syncState == SYNC_LOADING && announceSync) || syncState == SYNC_FAILED;
-        if (!show) {
-            syncLine = null;
-            return null;
-        }
         long seconds = Math.max(0, (System.currentTimeMillis() - loadStartedAt) / 1000);
-        syncLine = Sheet.text(this, syncText(seconds), 10, Sheet.MUTED, Sheet.MONO);
-        syncLine.setLetterSpacing(0.1f);
-        syncLine.setSingleLine(true);
-        syncLine.setEllipsize(TextUtils.TruncateAt.END);
-        syncLine.setPadding(0, Sheet.px(this, 4), 0, Sheet.px(this, 4));
+        TextView line = Sheet.text(this, show ? syncText(seconds) : " ", 10, Sheet.MUTED, Sheet.MONO);
+        line.setLetterSpacing(0.1f);
+        line.setSingleLine(true);
+        line.setEllipsize(TextUtils.TruncateAt.END);
+        line.setPadding(0, Sheet.px(this, 4), 0, Sheet.px(this, 4));
+        if (!show) {
+            line.setVisibility(View.INVISIBLE);   // keeps its height
+            syncLine = null;
+            return line;
+        }
+        syncLine = line;
         if (syncState == SYNC_FAILED) {
             syncLine.setOnClickListener(v -> refresh());
         } else {
@@ -419,16 +443,18 @@ public final class MainActivity extends Activity {
         skeletonBar = null;
         skeletonNote = null;
         skeletonTimer = null;
+        if (collections == null) collections = Vault.get(this).collections();
+        collectionNames = SaveRows.names(collections);
         screen.clear();
         screen.add(header(), 0);
-        View sync = syncStatus();
-        if (sync != null) screen.add(sync, 2);
+        // The status line always keeps its room, so the page doesn't jump when it comes and goes.
+        screen.add(syncStatus(), 2);
         View ai = aiBanner();
         if (ai != null) screen.add(ai, 14);
 
         TextView headline = Sheet.text(this, recap.optString("headline", "Your vault"), 30, Sheet.TEXT, Sheet.HEAD);
         headline.setLineSpacing(0, 1.0f);
-        screen.add(headline, 22);
+        screen.add(headline, ai == null ? 8 : 22);   // the status slot above already makes room
 
         JSONObject totals = recap.optJSONObject("totals");
         int saves = totals == null ? notes.length() : totals.optInt("all", notes.length());
@@ -440,7 +466,11 @@ public final class MainActivity extends Activity {
         // Collections the AI made from what you save (docs/collections.md).
         if (notes.length() > 0) {
             screen.add(Sheet.label(this, "Collections", Sheet.TEXT), 30);
-            screen.add(CollectionViews.strip(this, Vault.get(this).collections(), () -> load(false, false)), 12);
+            // After a command: draw what it changed (already synced), then catch up as usual.
+            screen.add(CollectionViews.strip(this, collections, () -> {
+                renderLocal();
+                load(false, false);
+            }), 12);
         }
 
         addDue(recap.optJSONArray("due_reminders"));
@@ -461,7 +491,7 @@ public final class MainActivity extends Activity {
         version.setLetterSpacing(0.14f);
         screen.add(version, 6);
 
-        screen.scroll.post(() -> screen.scroll.scrollTo(0, scrollY));
+        Scrolls.keep(screen.scroll, scrollY);   // same place, before the first frame: taps land where you aim
         if (anyInProgress()) handler.postDelayed(poll, POLL_MS);
     }
 
@@ -616,10 +646,13 @@ public final class MainActivity extends Activity {
         savesBox.removeAllViews();
         JSONArray source = query.isEmpty() ? notes : Vault.get(this).search(query);
         LinearLayout list = Sheet.column(this, 10);
-        java.util.Map<String, String> names = SaveRows.names(Vault.get(this));
+        // Built once per draw, not on every keystroke of a search.
+        if (collectionNames == null) collectionNames = SaveRows.names(Vault.get(this));
         for (int i = 0; source != null && i < source.length(); i++) {
             JSONObject note = source.optJSONObject(i);
-            if (note != null && (!query.isEmpty() || Labels.matches(note, filter))) list.addView(SaveRows.row(this, note, names, this::renderLocal));
+            if (note != null && (!query.isEmpty() || Labels.matches(note, filter))) {
+                list.addView(SaveRows.row(this, note, collectionNames, this::renderLocal));
+            }
         }
         if (list.getChildCount() == 0) {
             String empty = !query.isEmpty() ? "No saves match “" + query + "”."
@@ -729,7 +762,7 @@ public final class MainActivity extends Activity {
         screen.loading("Signing out…");
         ReelClient.IO.execute(() -> {
             client.signOut();
-            ui(() -> { notes = null; recap = null; showSignedOut(); });
+            ui(() -> { notes = null; recap = null; collections = null; showSignedOut(); });
         });
     }
 
@@ -758,6 +791,7 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         handler.removeCallbacks(poll);
         handler.removeCallbacks(tick);
+        Dialogs.closeAll(this);
         super.onDestroy();
     }
 }

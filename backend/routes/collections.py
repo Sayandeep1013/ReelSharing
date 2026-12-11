@@ -117,10 +117,16 @@ def do_delete(user_id: str, collection_id: str) -> dict:
 
 
 def do_note_add(user_id: str, note_id: str, collection_id: str | None = None, name=None) -> dict:
+    note_add(user_id, note_id, collection_id, name)
+    return {"collection_ids": store.note_collection_ids(note_id)}
+
+
+def note_add(user_id: str, note_id: str, collection_id: str | None = None, name=None) -> dict:
     """
-    By id; or, when the id is unknown and a name is given, by name (made if missing, with
-    the phone's id when it is free). That lets the phone make a collection offline and add
-    to it in one go.
+    Returns the collection the save went into. By id; or, when the id is unknown and a name
+    is given, by name (made if missing, with the phone's id when it is free). That lets the
+    phone make a collection offline and add to it in one go; the collection that comes back
+    may be a same-named one with another id (POST /sync/ops tells the phone).
     """
     _owned(note_id, user_id, "id")
     collection = store.get(user_id, collection_id) if _is_uuid(collection_id) else None
@@ -134,7 +140,7 @@ def do_note_add(user_id: str, note_id: str, collection_id: str | None = None, na
         if collection is None:
             raise HTTPException(status_code=409, detail={"message": f"You can have up to {MAX_COLLECTIONS} collections."})
     store.link([note_id], collection["id"], "user")
-    return {"collection_ids": store.note_collection_ids(note_id)}
+    return collection
 
 
 def do_note_remove(user_id: str, note_id: str, collection_id: str) -> dict:

@@ -35,7 +35,11 @@ SYNC_COLUMNS = (
 )
 # Collection-level ops: note_id is ignored (the phone sends "").
 COLLECTION_OPS = ("collection_create", "collection_rename", "collection_delete")
+# Ops that can find or make a collection by name, so it may end up under another id than the phone's.
+RESOLVING_OPS = ("collection_create", "collection_add")
 GONE = (notes.NOTE_NOT_FOUND, collection_store.COLLECTION_NOT_FOUND)
+MERGED_DELETE = "It was merged into a same-named collection on the server, which stays."
+FAILED_TWICE = "This change couldn't be saved."
 DEFAULT_LIMIT, MAX_LIMIT = 200, 500
 OVERLAP = timedelta(minutes=2)  # a transaction that committed late is still pulled next time
 MAX_OPS = 50
@@ -151,7 +155,8 @@ def _collection_id(args: dict) -> str:
     return collection_id
 
 
-def _apply(user_id: str, op: Op, background_tasks: BackgroundTasks):
+def _apply(user_id: str, op: Op, background_tasks: BackgroundTasks) -> str | None:
+    """Applies one op. For a collection op, returns the collection's id on the server."""
     args, note_id = op.args or {}, op.note_id
     if op.type == "opened":
         notes.do_mark_opened(user_id, note_id)
@@ -176,23 +181,55 @@ def _apply(user_id: str, op: Op, background_tasks: BackgroundTasks):
         name = args.get("name")
         if not _is_uuid(args.get("collection_id")) and not (isinstance(name, str) and name.strip()):
             raise _bad("collection_id or name is required")
-        collections.do_note_add(user_id, note_id, args.get("collection_id"), name if isinstance(name, str) else None)
+        return collections.note_add(user_id, note_id, args.get("collection_id"),
+                                    name if isinstance(name, str) else None)["id"]
     elif op.type == "collection_remove":
         collections.do_note_remove(user_id, note_id, _collection_id(args))
+        return args["collection_id"]
     elif op.type == "collection_create":
         name = args.get("name")
         if not isinstance(name, str) or not collection_store.normalize_name(name):
             raise _bad("name is required")
-        # A same-named collection already there counts as applied: nothing more is made.
-        collections.do_create(user_id, name, args.get("emoji"), collection_id=_collection_id(args))
+        # A same-named collection already there counts as applied: nothing more is made, and the
+        # result names that collection's id so the phone moves to it.
+        collection, _ = collections.do_create(user_id, name, args.get("emoji"), args.get("description"),
+                                              collection_id=_collection_id(args))
+        return collection["id"]
     elif op.type == "collection_rename":
         if not isinstance(args.get("name"), str):
             raise _bad("name is required")
-        collections.do_update(user_id, _collection_id(args), {"name": args["name"]})
+        return collections.do_update(user_id, _collection_id(args), {"name": args["name"]})["id"]
     elif op.type == "collection_delete":
         collections.do_delete(user_id, _collection_id(args))
     else:
         raise _bad(f"Unknown operation type: {op.type[:40]}")
+    return None
+
+
+def _canonical(user_id: str, args: dict) -> str | None:
+    """
+    For a create or add sent again after it was applied: the collection it went into. Its own id
+    when that exists, else the same-named collection it was merged into.
+    """
+    collection_id, name = args.get("collection_id"), args.get("name")
+    if _is_uuid(collection_id) and collection_store.get(user_id, collection_id):
+        return collection_id
+    found = collection_store.find(collection_store.rows(user_id), name) if isinstance(name, str) else None
+    return found["id"] if found else None
+
+
+def _database_ok(user_id: str) -> bool:
+    try:
+        supabase.table("applied_ops").select("op_id").eq("user_id", user_id).limit(1).execute()
+        return True
+    except Exception:
+        return False
+
+
+def _failed(op_id: str, e: HTTPException) -> dict:
+    gone = e.status_code == 404 and e.detail in GONE
+    detail = e.detail.get("message", "") if isinstance(e.detail, dict) else str(e.detail)
+    return {"id": op_id, "outcome": "gone" if gone else "rejected", "detail": detail}
 
 
 def _record(user_id: str, op_id: str):
@@ -205,38 +242,75 @@ def _record(user_id: str, op_id: str):
         supabase.table("applied_ops").delete().eq("user_id", user_id).lt("applied_at", cutoff).execute()
 
 
-def _run(user_id: str, op: Op, applied: set[str], background_tasks: BackgroundTasks) -> dict:
+def _run(user_id: str, op: Op, applied: set[str], aliases: dict[str, str],
+         background_tasks: BackgroundTasks) -> dict:
+    """
+    aliases: the phone's collection id -> the server's, learnt from earlier ops of this batch
+    (a create or add the server merged into a same-named collection). Later ops of the batch
+    were written before the phone could know, so they are pointed at the server's collection;
+    a delete is not: the phone deleted its own new collection, not the one it was merged into.
+    """
+    args = dict(op.args or {})
+    asked = args.get("collection_id") if op.type.startswith("collection_") else None
+    asked = asked if isinstance(asked, str) and asked else None
+    if asked in aliases:
+        if op.type == "collection_delete":
+            return {"id": op.id, "outcome": "gone", "detail": MERGED_DELETE}
+        args["collection_id"] = aliases[asked]
+        op = op.model_copy(update={"args": args})
+
     if op.id in applied:
-        return {"id": op.id, "outcome": "duplicate"}
-    if op.type not in COLLECTION_OPS and not _is_uuid(op.note_id):
-        return {"id": op.id, "outcome": "rejected", "detail": "note_id must be a save's id"}
-    try:
-        _apply(user_id, op, background_tasks)
-    except HTTPException as e:
-        gone = e.status_code == 404 and e.detail in GONE
-        detail = e.detail.get("message", "") if isinstance(e.detail, dict) else str(e.detail)
-        return {"id": op.id, "outcome": "gone" if gone else "rejected", "detail": detail}
-    _record(user_id, op.id)
-    applied.add(op.id)
-    return {"id": op.id, "outcome": "applied"}
+        result = {"id": op.id, "outcome": "duplicate"}
+        canonical = _canonical(user_id, args) if op.type in RESOLVING_OPS else None
+    else:
+        if op.type not in COLLECTION_OPS and not _is_uuid(op.note_id):
+            return {"id": op.id, "outcome": "rejected", "detail": "note_id must be a save's id"}
+        canonical = None
+        for attempt in (1, 2):
+            try:
+                canonical = _apply(user_id, op, background_tasks)
+                break
+            except HTTPException as e:
+                return _failed(op.id, e)
+            except Exception:
+                # Database unreachable: 503, the phone sends the batch again. But an op that fails
+                # while the database answers would fail on every resend and block the phone's
+                # outbox for good, so it gets one more try and is then rejected.
+                if not _database_ok(user_id):
+                    raise
+                logger.exception("Sync op %s (%s) failed (attempt %d) for %s", op.id[:8], op.type[:20],
+                                 attempt, user_id[:8])
+                if attempt == 2:
+                    return {"id": op.id, "outcome": "rejected", "detail": FAILED_TWICE}
+        _record(user_id, op.id)
+        applied.add(op.id)
+        result = {"id": op.id, "outcome": "applied"}
+
+    if canonical:
+        result["collection_id"] = canonical
+        if asked and asked != canonical:
+            aliases[asked] = canonical
+    return result
 
 
 @router.post("/ops")
 def push_ops(body: OpsBody, background_tasks: BackgroundTasks, authorization: str = Header(...)):
     """
     Applies the phone's queued changes in order. gone/rejected ops are dropped by the
-    phone; any other failure answers 503 before the failing op is recorded, so the
+    phone; a database failure answers 503 before the failing op is recorded, so the
     phone sends the batch again and the ops already applied come back as duplicate.
+    A collection op's result carries collection_id, the collection's id on the server:
+    when it differs from the id the phone sent, the phone moves to it.
     """
     user_id = notes._get_user_id(authorization)
-    results, touched = [], []
+    results, touched, aliases = [], [], {}
     try:
         ids = [op.id for op in body.ops]
         applied = {row["op_id"] for row in (
             supabase.table("applied_ops").select("op_id").eq("user_id", user_id).in_("op_id", ids).execute().data
             or [])} if ids else set()
         for op in body.ops:
-            results.append(_run(user_id, op, applied, background_tasks))
+            results.append(_run(user_id, op, applied, aliases, background_tasks))
             if _is_uuid(op.note_id) and op.note_id not in touched:
                 touched.append(op.note_id)
         rows = (supabase.table("notes").select(SYNC_COLUMNS).eq("user_id", user_id).in_("id", touched)

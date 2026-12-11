@@ -22,7 +22,7 @@ More detail: [memory layer](docs/memory-layer.md) · [structured details](docs/c
 
 ## Android app
 
-Version **0.7.0**. [Download the APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest) · [setup and build guide](android-share/)
+Version **0.7.1**. [Download the APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest) · [setup and build guide](android-share/)
 
 <table>
   <tr>

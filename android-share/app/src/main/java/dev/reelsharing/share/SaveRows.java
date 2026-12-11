@@ -8,6 +8,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.view.View;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -22,11 +23,16 @@ final class SaveRows {
 
     /** Collection id → name, built once per list. */
     static Map<String, String> names(Vault vault) {
+        return names(vault.collections());
+    }
+
+    /** The same from a list already read (the vault screen reads it once per draw). */
+    static Map<String, String> names(JSONArray collections) {
         Map<String, String> names = new HashMap<>();
-        JSONArray all = vault.collections();
-        for (int i = 0; i < all.length(); i++) {
-            JSONObject c = all.optJSONObject(i);
-            if (c != null) names.put(c.optString("id"), c.optString("name"));
+        for (int i = 0; collections != null && i < collections.length(); i++) {
+            JSONObject c = collections.optJSONObject(i);
+            String name = CollectionViews.field(c, "name");
+            if (c != null && !name.isEmpty()) names.put(c.optString("id"), name);
         }
         return names;
     }
@@ -34,22 +40,35 @@ final class SaveRows {
     /** The save's first collection, or its category when it has none yet. */
     static String groupName(JSONObject note, Map<String, String> names) {
         for (String id : Vault.collectionIds(note)) {
-            String name = names.get(id);
+            String name = names == null ? null : names.get(id);
             if (name != null && !name.isEmpty()) return name;
         }
-        String category = note.optString("category", "");
-        return "null".equals(category) ? "" : category;
+        // A name the phone doesn't know (deleted or merged elsewhere) falls back to the category.
+        return CollectionViews.field(note, "category");
     }
 
-    static View row(Activity activity, JSONObject note, Map<String, String> names, Runnable afterDelete) {
+    /** {@code changed} runs after the save is deleted here, or turns out to be gone already. */
+    static View row(Activity activity, JSONObject note, Map<String, String> names, Runnable changed) {
         final String id = note.optString("id");
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setPadding(Sheet.px(activity, 10), Sheet.px(activity, 10), Sheet.px(activity, 12), Sheet.px(activity, 10));
         row.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(activity, 14), 0, 0));
-        row.setOnClickListener(v -> NoteActivity.open(activity, id));
+        row.setOnClickListener(v -> {
+            // The list was drawn from the vault; a sync may have deleted the save since.
+            if (Vault.get(activity).note(id) == null) {
+                Toast.makeText(activity, "This save was deleted.", Toast.LENGTH_SHORT).show();
+                changed.run();
+                return;
+            }
+            NoteActivity.open(activity, id);
+        });
         row.setOnLongClickListener(v -> {
-            NoteActivity.confirmDelete(activity, id, Labels.title(note), afterDelete);
+            if (Vault.get(activity).note(id) == null) {
+                changed.run();
+                return true;
+            }
+            NoteActivity.confirmDelete(activity, id, Labels.title(note), changed);
             return true;
         });
 

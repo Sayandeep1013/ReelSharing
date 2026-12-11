@@ -85,7 +85,7 @@ Produce a JSON object with EXACTLY these keys:
   "suggested_tags": ["8-12 specific, relevant tags (lowercase, no #)"],
   "intent": "one of: {intents} (why someone most likely saved this: try = cook/do/practice it, learn = understand it, buy = a product, watch = the full video/show later, visit = a place, inspiration = ideas/aesthetics, reference = facts to look up later, fun = entertainment)",
   "next_actions": ["0-3 short, concrete things the saver could do with this, imperative, max 12 words each, e.g. 'Cook this pasta this weekend', 'Add Hampi to the travel list'. Empty list if nothing is actionable."],
-  "collections": ["1-2 short names (1-3 words)"],
+  "collections": ["1-2 theme names (1-3 words) for shelves this save belongs on"],
   "content_details": {{"type": "{kinds}", "fields": {{}}}}
 }}
 
@@ -134,7 +134,7 @@ async def generate_structured_note(
     page_evidence = [(None, page_text[:1500])] if page_text else []
     prompt = _USER_PROMPT_TEMPLATE.format(
         page_section=page_section,
-        collections_rule=collections_rule or "Make a new, specific name (not just the category).",
+        collections_rule=collections_rule or "Make a new theme name for a shelf that will hold many saves, not this one video.",
         kinds="|".join(SCHEMAS),
         intents=" | ".join(INTENTS),
         categories=" | ".join(CATEGORIES),

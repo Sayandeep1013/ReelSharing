@@ -1,12 +1,9 @@
 package dev.reelsharing.share;
 
-import android.Manifest;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.ClipData;
 import android.content.Intent;
-import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -29,7 +26,6 @@ import java.util.Locale;
  */
 public final class ShareActivity extends Activity {
     static final String AUTH_RETURNED = "dev.reelsharing.share.AUTH_RETURNED";
-    private static final int ASK_NOTIFICATIONS = 703;
     private ReelClient client;
     private Dialog dialog;
     private TextView updateButton;
@@ -185,28 +181,17 @@ public final class ShareActivity extends Activity {
         sharedLink = null;
         Toast.makeText(getApplicationContext(), queued == SaveJob.Queued.ALREADY_SAVING
                 ? "Already saving this one" : "Saving to ReelSharing. Keep scrolling.", Toast.LENGTH_SHORT).show();
-        if (!askForNotifications()) finish();
+        // Nothing may stop a share: no sheet, no permission prompt (the full app asks for
+        // notifications instead), no close animation. You're back in the feed at once.
+        finishQuietly();
     }
 
-    /**
-     * Android 13+: the saved/failed result is a notification, so ask once, on the first share.
-     * Returns true if the prompt is showing (finish after it is answered).
-     */
-    private boolean askForNotifications() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false;
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-            return false;
-        }
-        SharedPreferences prefs = getSharedPreferences("share", MODE_PRIVATE);
-        if (prefs.getBoolean("askedNotifications", false)) return false;
-        prefs.edit().putBoolean("askedNotifications", true).apply();
-        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, ASK_NOTIFICATIONS);
-        return true;
-    }
-
-    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
-        super.onRequestPermissionsResult(requestCode, permissions, results);
-        if (requestCode == ASK_NOTIFICATIONS) finish();
+    /** Close without a window animation, so nothing flickers over the app you shared from. */
+    @SuppressWarnings("deprecation")
+    private void finishQuietly() {
+        finish();
+        if (Build.VERSION.SDK_INT >= 34) overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0);
+        else overridePendingTransition(0, 0);
     }
 
     // ── Home: what you saved and what to do with it ────────────────────────

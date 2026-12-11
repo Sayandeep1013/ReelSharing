@@ -1,6 +1,10 @@
 package dev.reelsharing.share;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -132,6 +136,20 @@ public final class MainActivity extends Activity {
         if (notes != null) render();
         else showSkeleton();
         load(!visited, true);
+        askForNotifications();
+    }
+
+    /**
+     * Android 13+: "Saved to your vault" is a notification. Ask once, here in the app,
+     * never during a share (that used to hold the share popup over your feed).
+     */
+    private void askForNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return;
+        SharedPreferences prefs = getSharedPreferences("share", MODE_PRIVATE);
+        if (prefs.getBoolean("askedNotifications", false)) return;
+        prefs.edit().putBoolean("askedNotifications", true).apply();
+        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 703);
     }
 
     /** The ↻ button and "tap to retry": a load the user asked for, so show its progress. */

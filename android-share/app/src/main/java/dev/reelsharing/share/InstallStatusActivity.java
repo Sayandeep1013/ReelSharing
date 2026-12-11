@@ -41,6 +41,13 @@ public final class InstallStatusActivity extends Activity {
             }
             show("Android couldn't open the installation prompt.");
         } else if (status == PackageInstaller.STATUS_SUCCESS) {
+            // This runs in the new version: open the vault again where the user was.
+            try {
+                startActivity(new Intent(this, MainActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP));
+            } catch (RuntimeException ignored) {
+                // UpdatedReceiver's notification brings the user back instead.
+            }
             finish();
         } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
             show("Installation cancelled. Your installed version was not changed.");

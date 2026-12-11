@@ -95,6 +95,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        String updatedTo = UpdatedReceiver.takeUpdatedTo(this);
+        if (updatedTo != null) Toast.makeText(this, "Updated to " + updatedTo, Toast.LENGTH_SHORT).show();
         if (!ReelClient.configured()) return;
         if (!client.hasSession()) {
             if (notes != null) { notes = null; showSignedOut(); } // signed out elsewhere
@@ -427,6 +429,20 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** "ReelSharing 0.7.3 is ready · Update now": one tap downloads and installs it here. */
+    private View updateBanner() {
+        if (!UpdateNotice.available(this)) return null;
+        String name = UpdateNotice.availableName(this);
+        TextView banner = Sheet.text(this, (name.isEmpty() ? "A new ReelSharing is ready" : "ReelSharing " + name + " is ready")
+                + "  ·  Update now  →", 14, Sheet.TEXT, Sheet.BOLD);
+        int pad = Sheet.px(this, 14);
+        banner.setPadding(pad, Sheet.px(this, 12), pad, Sheet.px(this, 12));
+        banner.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(this, 12), Sheet.px(this, 1), Sheet.SIGNAL));
+        banner.setOnClickListener(v -> startActivity(new Intent(this, UpdateActivity.class)
+                .putExtra(UpdateActivity.EXTRA_NOW, true)));
+        return banner;
+    }
+
     private View aiBanner() {
         String text = KeysActivity.bannerText(KeysActivity.cached(this));
         if (text == null) return null;
@@ -449,7 +465,8 @@ public final class MainActivity extends Activity {
         screen.add(header(), 0);
         // The status line always keeps its room, so the page doesn't jump when it comes and goes.
         screen.add(syncStatus(), 2);
-        View ai = aiBanner();
+        View ai = updateBanner();
+        if (ai == null) ai = aiBanner();
         if (ai != null) screen.add(ai, 14);
 
         TextView headline = Sheet.text(this, recap.optString("headline", "Your vault"), 30, Sheet.TEXT, Sheet.HEAD);
@@ -547,6 +564,8 @@ public final class MainActivity extends Activity {
         if (updateBadge != null) {
             updateBadge.setVisibility(UpdateNotice.available(this) ? View.VISIBLE : View.GONE);
         }
+        // The check finished after the vault was drawn: show the "Update now" banner.
+        if (UpdateNotice.available(this) && notes != null && recap != null && !isFinishing()) render();
     }
 
     private void addDue(JSONArray due) {

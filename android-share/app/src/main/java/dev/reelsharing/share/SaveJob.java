@@ -15,6 +15,8 @@ import android.os.Build;
 import android.os.PersistableBundle;
 import android.util.Log;
 
+import org.json.JSONObject;
+
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -90,9 +92,22 @@ public final class SaveJob extends JobService {
             // Stopped while waiting for the IO thread: the rescheduled run sends it instead.
             if (!run.compareAndSet(WAITING, SENT)) return;
             try {
-                new ReelClient(app).queue(url);
-                notify(app, url, "Saved to your vault",
-                        "Summarising it now. It'll be waiting in ReelSharing.", vault(app));
+                JSONObject receipt = new ReelClient(app).queue(url);
+                JSONObject ai = receipt.optJSONObject("ai");
+                String mode = ai == null ? "" : ai.optString("mode");
+                if ("none".equals(mode)) {
+                    notify(app, url, "Saved. Add your AI key to summarise it",
+                            "Your free reels are used up. Add your own free Groq key, then tap Retry on the save.",
+                            keys(app));
+                } else if ("free".equals(mode)) {
+                    int left = ai.optInt("free_left");
+                    notify(app, url, "Saved to your vault", "Summarising it now. " + left
+                            + (left == 1 ? " free reel" : " free reels") + " left before you need your own AI key.",
+                            vault(app));
+                } else {
+                    notify(app, url, "Saved to your vault",
+                            "Summarising it now. It'll be waiting in ReelSharing.", vault(app));
+                }
             } catch (ReelClient.SignInRequired e) {
                 notify(app, url, "Sign in to save this",
                         "Your ReelSharing sign-in expired. Tap to sign in and save it.", reshare(app, url));
@@ -120,6 +135,12 @@ public final class SaveJob extends JobService {
         Intent open = new Intent(context, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         return PendingIntent.getActivity(context, 0, open,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    private static PendingIntent keys(Context context) {
+        Intent open = new Intent(context, KeysActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return PendingIntent.getActivity(context, 1, open,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 

@@ -7,6 +7,7 @@ import JobStatusBadge from "./JobStatusBadge";
 import NoteCover from "./NoteCover";
 import { CONTENT_TYPES, clipDuration, formatOffset, getContentDetails } from "@/lib/content-details";
 import { intentLabel, openActionCount } from "@/lib/memory";
+import { aiKeyHint } from "@/lib/processing-failure";
 import { Globe, Upload, Film, Clock, Video, CheckCircle2, ListTodo } from "lucide-react";
 
 const PLATFORM_ICONS: Record<string, React.ReactNode> = {
@@ -30,6 +31,7 @@ export default function NoteCard({ note }: Props) {
   const todo = openActionCount(note);
   const unopened = note.status === "done" && (note.user_state ?? "new") === "new";
   const finished = note.user_state === "done" || note.user_state === "archived";
+  const keyHint = note.status === "failed" ? aiKeyHint(note.error_code) : null;
 
   return (
     <Link href={`/note/${note.id}`}>
@@ -111,6 +113,10 @@ export default function NoteCard({ note }: Props) {
               <JobStatusBadge status={note.status} message={note.status_message} />
             )}
           </div>
+
+          {keyHint && (
+            <p className="text-[11px] font-bold text-red-700">{keyHint}</p>
+          )}
 
           <div className="text-[10px] font-bold uppercase tracking-wider text-[#8A8580] mt-1">
             Saved {formatDistanceToNow(new Date(note.created_at), { addSuffix: true })}

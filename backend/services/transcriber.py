@@ -1,15 +1,14 @@
 """
-Transcribe audio using Groq Whisper API (text key).
+Transcribe audio using Groq Whisper, on the job's Groq key (services/ai_keys.py).
 Returns list of timestamped segments.
 """
 import os
 import logging
 import asyncio
-from groq import Groq
 from config import settings
+from services import ai_keys
 
 logger = logging.getLogger(__name__)
-_client = Groq(api_key=settings.groq_text_api_key)
 
 
 async def transcribe(audio_path: str) -> list[dict]:
@@ -28,7 +27,7 @@ async def transcribe(audio_path: str) -> list[dict]:
     try:
         with open(audio_path, "rb") as f:
             response = await asyncio.to_thread(
-                _client.audio.transcriptions.create,
+                ai_keys.groq_audio().audio.transcriptions.create,
                 model=settings.groq_whisper_model,
                 file=f,
                 response_format="verbose_json",
@@ -53,6 +52,7 @@ async def transcribe(audio_path: str) -> list[dict]:
         return segments
 
     except Exception as e:
+        ai_keys.raise_if_rejected(e, "groq")
         logger.error(
             "Whisper API FAILED (model=%s, file=%.1fKB): %s",
             settings.groq_whisper_model, file_size_kb, e,

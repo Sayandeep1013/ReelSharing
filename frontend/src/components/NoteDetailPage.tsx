@@ -103,7 +103,7 @@ export default function NoteDetailPage({ noteId, user }: Props) {
     setRetrying(true);
     try {
       await retryNote(token, noteId);
-      setNote((prev) => (prev ? { ...prev, status: "pending", status_message: "Queued for retry...", error_message: null } : prev));
+      setNote((prev) => (prev ? { ...prev, status: "pending", status_message: "Queued for retry...", error_message: null, error_code: null } : prev));
       toast.success("Retrying — you can leave this page");
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Retry failed");
@@ -184,7 +184,7 @@ export default function NoteDetailPage({ noteId, user }: Props) {
     || note.note_frames?.some((frame) => frame.description?.trim() || frame.ocr_text?.trim()));
   const tags = note.note_tags ?? [];
   const hasCover = coverCandidates(note).length > 0;
-  const failure = note.status === "failed" ? processingFailure(note.platform, note.error_message) : null;
+  const failure = note.status === "failed" ? processingFailure(note.platform, note.error_message, note.error_code) : null;
   const frames = [...(note.note_frames ?? [])].sort((a, b) => a.timestamp_seconds - b.timestamp_seconds);
 
   return (
@@ -285,12 +285,20 @@ export default function NoteDetailPage({ noteId, user }: Props) {
           <div className="p-4 border-2 border-red-600 bg-red-50 text-red-700 text-sm space-y-1">
             <p><strong className="font-black uppercase tracking-wider">Processing failed: </strong>{failure.reason}</p>
             <p>{failure.nextStep}</p>
-            {note.original_url && (
-              <button type="button" onClick={handleRetry} disabled={retrying || !token}
-                className="mt-2 px-3 py-1.5 text-[11px] font-black uppercase tracking-wider bg-[#E85234] text-white border-2 border-[#1C1C1C] shadow-[3px_3px_0px_#1C1C1C] disabled:opacity-50">
-                {retrying ? "Retrying…" : "Retry this link"}
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {failure.settingsLink && (
+                <Link href="/settings"
+                  className="mt-2 px-3 py-1.5 text-[11px] font-black uppercase tracking-wider bg-[#F0EDE6] text-[#1C1C1C] border-2 border-[#1C1C1C] shadow-[3px_3px_0px_#1C1C1C]">
+                  {failure.settingsLink}
+                </Link>
+              )}
+              {note.original_url && (
+                <button type="button" onClick={handleRetry} disabled={retrying || !token}
+                  className="mt-2 px-3 py-1.5 text-[11px] font-black uppercase tracking-wider bg-[#E85234] text-white border-2 border-[#1C1C1C] shadow-[3px_3px_0px_#1C1C1C] disabled:opacity-50">
+                  {retrying ? "Retrying…" : "Retry this link"}
+                </button>
+              )}
+            </div>
           </div>
         )}
 

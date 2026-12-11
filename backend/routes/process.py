@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Header, BackgroundTasks, UploadFil
 from fastapi.responses import JSONResponse
 
 from database import supabase
-from services import auth_cache
+from services import ai_keys, auth_cache
 from config import settings
 from services.processor import run_pipeline
 from services.downloader import get_platform_from_url
@@ -50,6 +50,17 @@ def _create_note(user_id: str, url: str = None, platform: str = "upload") -> str
     return result.data[0]["id"]
 
 
+def _ai_mode(user_id: str) -> dict | None:
+    """Tells the client whether this save will be processed (own key, a free reel) or wait."""
+    try:
+        ai = ai_keys.mode(user_id)
+        if ai["mode"] == "free":
+            ai["free_left"] = max(0, ai["free_left"] - 1)  # this save is about to use one
+        return ai
+    except Exception:
+        return None  # never fail a save over this hint
+
+
 @router.post("/url")
 def submit_url(
     url: str,
@@ -64,9 +75,9 @@ def submit_url(
     platform = get_platform_from_url(url)
     note_id = _create_note(user_id, url=url, platform=platform)
 
-    background_tasks.add_task(run_pipeline, note_id=note_id, url=url)
+    background_tasks.add_task(run_pipeline, note_id=note_id, url=url, user_id=user_id)
 
-    return {"note_id": note_id, "status": "pending"}
+    return {"note_id": note_id, "status": "pending", "ai": _ai_mode(user_id)}
 
 
 @router.post("/upload")
@@ -104,10 +115,10 @@ async def submit_upload(
 
     async def run_and_cleanup(nid, vpath, udir):
         try:
-            await run_pipeline(note_id=nid, local_video_path=vpath)
+            await run_pipeline(note_id=nid, local_video_path=vpath, user_id=user_id)
         finally:
             shutil.rmtree(udir, ignore_errors=True)
 
     background_tasks.add_task(run_and_cleanup, note_id, video_path, upload_dir)
 
-    return {"note_id": note_id, "status": "pending"}
+    return {"note_id": note_id, "status": "pending", "ai": _ai_mode(user_id)}

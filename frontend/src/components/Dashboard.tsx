@@ -3,11 +3,12 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { User } from "@supabase/supabase-js";
 import { toast } from "sonner";
-import { Brain, Search, LogOut, Plus, X, Sparkles } from "lucide-react";
-import { fetchNotes, fetchRecap, semanticSearch, pingServer } from "@/lib/api";
+import Link from "next/link";
+import { Brain, Search, LogOut, Plus, X, Sparkles, KeyRound } from "lucide-react";
+import { fetchNotes, fetchRecap, semanticSearch, pingServer, fetchAiKeys } from "@/lib/api";
 import { useAccessToken } from "@/lib/use-access-token";
 import { matchesState, type StateFilter } from "@/lib/memory";
-import { Note, Recap } from "@/types";
+import { AiMode, Note, ProcessResponse, Recap } from "@/types";
 import NoteCard from "./NoteCard";
 import SubmitVideo from "./SubmitVideo";
 import MemoryPanel from "./MemoryPanel";
@@ -32,8 +33,19 @@ export default function Dashboard({ user }: Props) {
   const [showSubmit, setShowSubmit] = useState(false);
   const [contentType, setContentType] = useState("");
   const [sortOrder, setSortOrder] = useState<SortOrder>("default");
+  const [ai, setAi] = useState<{ mode: AiMode; left: number } | null>(null);
+  const aiLoaded = useRef(false);
+  const [wordSearch, setWordSearch] = useState(false);
 
   useEffect(() => { pingServer(); }, []);
+
+  useEffect(() => {
+    if (!token || aiLoaded.current) return;
+    aiLoaded.current = true;
+    fetchAiKeys(token)
+      .then((a) => setAi({ mode: a.mode, left: a.free_reels.left }))
+      .catch(() => {});
+  }, [token]);
 
   const loadRecap = useCallback(async () => {
     if (!token) return;
@@ -57,7 +69,9 @@ export default function Dashboard({ user }: Props) {
       let data;
       if (searchQuery && searchMode === "semantic") {
         data = await semanticSearch(token, searchQuery);
+        setWordSearch(data.mode === "text");
       } else {
+        setWordSearch(false);
         data = await fetchNotes(token, {
           search: searchQuery || undefined,
           category: selectedCategory || undefined,
@@ -114,7 +128,8 @@ export default function Dashboard({ user }: Props) {
     window.location.href = "/";
   }
 
-  function handleSubmitted() {
+  function handleSubmitted(_noteId: string, submitted?: ProcessResponse["ai"]) {
+    if (submitted) setAi({ mode: submitted.mode, left: submitted.free_left });
     loadNotes();
     loadRecap();
     setShowSubmit(false);
@@ -159,6 +174,14 @@ export default function Dashboard({ user }: Props) {
               <Plus className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Add Video</span>
             </button>
+            <Link
+              href="/settings"
+              className="flex items-center gap-1.5 p-1.5 text-[11px] font-black uppercase tracking-wider text-[#6B6560] hover:text-[#1C1C1C] transition-colors"
+              title="AI keys"
+            >
+              <KeyRound className="h-4 w-4" />
+              <span className="hidden sm:inline">AI keys</span>
+            </Link>
             {avatarUrl && (
               <img src={avatarUrl} alt={name} className="h-7 w-7 border-2 border-[#1C1C1C]" />
             )}
@@ -185,6 +208,16 @@ export default function Dashboard({ user }: Props) {
             </button>
             <SubmitVideo token={token} onSubmitted={handleSubmitted} />
           </div>
+        )}
+
+        {ai && ai.mode !== "own" && (
+          <Link href="/settings"
+            className="flex items-center gap-2 px-4 py-2.5 border-2 border-[#1C1C1C] bg-[#FFF6CC] text-xs font-bold text-[#1C1C1C] hover:shadow-[3px_3px_0px_#1C1C1C] transition-all">
+            <KeyRound className="h-4 w-4 shrink-0 text-[#E85234]" />
+            {ai.mode === "free" && ai.left > 0
+              ? `${ai.left} free ${ai.left === 1 ? "reel" : "reels"} left — add your free Groq key`
+              : "Add your AI key to process new saves"}
+          </Link>
         )}
 
         {recap && !searchQuery && (
@@ -259,6 +292,12 @@ export default function Dashboard({ user }: Props) {
             </select>
           </div>
         </div>
+
+        {wordSearch && searchQuery && searchMode === "semantic" && (
+          <p className="-mt-3 text-[11px] text-[#6B6560]">
+            Word search — <Link href="/settings" className="font-bold text-[#E85234] border-b border-[#E85234]">add a Jina key in Settings</Link> for smarter search
+          </p>
+        )}
 
         {/* Notes grid */}
         {loading ? (

@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     max_video_duration_seconds: int = 180   # 3 minutes
     max_upload_size_mb: int = 200
     max_key_frames: int = 10
+    free_reels_per_user: int = 5   # reels a user without their own key gets on the app's keys
 
     # Groq model names
     groq_llm_model: str = "openai/gpt-oss-120b"

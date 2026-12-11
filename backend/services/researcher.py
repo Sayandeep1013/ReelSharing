@@ -5,13 +5,18 @@ Returns list of {title, url, reason} dicts.
 import asyncio
 import logging
 from tavily import TavilyClient
-from config import settings
+from services import ai_keys
 
 logger = logging.getLogger(__name__)
-_client = TavilyClient(api_key=settings.tavily_api_key)
+_clients: dict[str, TavilyClient] = {}
 
 
 async def find_resources(title: str, summary: str, category: str) -> list[dict]:
+    key = ai_keys.current().tavily
+    if not key:
+        logger.info("Tavily: no key for this job, skipping related links")
+        return []
+    client = _clients.get(key) or _clients.setdefault(key, TavilyClient(api_key=key))
     query = f"learn more about: {title}"
     if category and category.lower() not in ["other", "entertainment"]:
         query = f"{category} - {title} guide resources"
@@ -20,7 +25,7 @@ async def find_resources(title: str, summary: str, category: str) -> list[dict]:
 
     try:
         results = await asyncio.to_thread(
-            _client.search,
+            client.search,
             query=query,
             search_depth="basic",
             max_results=5,
@@ -39,5 +44,8 @@ async def find_resources(title: str, summary: str, category: str) -> list[dict]:
         return resources
 
     except Exception as e:
+        problem = ai_keys.key_problem(e, "tavily")
+        if problem and ai_keys.current().source == "own":
+            ai_keys.flag_key(ai_keys.current().user_id, "tavily", problem.code, str(problem))
         logger.error("Tavily FAILED (query=%r): %s", query, e)
         return []

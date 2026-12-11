@@ -1,14 +1,13 @@
 """
-Analyze video frames using Groq Llama 3.2 Vision (dedicated vision key).
+Analyze video frames with a Groq vision model, on the job's vision key (services/ai_keys.py).
 """
 import base64
 import asyncio
 import logging
-from groq import Groq
 from config import settings
+from services import ai_keys
 
 logger = logging.getLogger(__name__)
-_client = Groq(api_key=settings.groq_vision_api_key)
 
 _FRAME_PROMPT = (
     "You are analyzing a frame from a video. Describe everything visible in specific detail. "
@@ -34,7 +33,7 @@ async def analyze_frame(frame_info: dict) -> dict:
         b64 = _encode_image(frame_info["path"])
         # Sync SDK call → worker thread, so the API stays responsive while frames are analysed.
         response = await asyncio.to_thread(
-            _client.chat.completions.create,
+            ai_keys.groq_vision().chat.completions.create,
             model=settings.groq_vision_model,
             messages=[{
                 "role": "user",
@@ -51,6 +50,7 @@ async def analyze_frame(frame_info: dict) -> dict:
         return {**frame_info, "description": description}
 
     except Exception as e:
+        ai_keys.raise_if_rejected(e, ai_keys.vision_provider())
         logger.error(
             "Vision API FAILED for frame %d at t=%.1fs (model=%s): %s",
             idx, ts, settings.groq_vision_model, e,

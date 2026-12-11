@@ -3,14 +3,17 @@
 import { useState, useRef } from "react";
 import { toast } from "sonner";
 import { Link2, Upload, X, Loader2 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { submitUrl, submitUpload } from "@/lib/api";
+import type { ProcessResponse } from "@/types";
 
 interface Props {
   token: string;
-  onSubmitted: (noteId: string) => void;
+  onSubmitted: (noteId: string, ai?: ProcessResponse["ai"]) => void;
 }
 
 export default function SubmitVideo({ token, onSubmitted }: Props) {
+  const router = useRouter();
   const [mode, setMode] = useState<"url" | "file">("url");
   const [url, setUrl] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -30,10 +33,21 @@ export default function SubmitVideo({ token, onSubmitted }: Props) {
         if (!file) return toast.error("Please select a video file");
         result = await submitUpload(token, file);
       }
-      toast.success("Video queued! You can keep using the app.");
+      const settings = { label: "Settings", onClick: () => router.push("/settings") };
+      if (result.ai?.mode === "none") {
+        toast.warning("Saved. Add your AI key in Settings to process it.", { action: settings, duration: 10000 });
+      } else if (result.ai?.mode === "free") {
+        const left = result.ai.free_left;
+        toast.success(left > 0
+          ? `Video queued! ${left} free ${left === 1 ? "reel" : "reels"} left.`
+          : "Video queued! That was your last free reel. Add your free Groq key in Settings.",
+        left > 0 ? undefined : { action: settings, duration: 10000 });
+      } else {
+        toast.success("Video queued! You can keep using the app.");
+      }
       setUrl("");
       setFile(null);
-      onSubmitted(result.note_id);
+      onSubmitted(result.note_id, result.ai);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Submission failed");
     } finally {

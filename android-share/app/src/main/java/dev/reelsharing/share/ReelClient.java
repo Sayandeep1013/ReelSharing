@@ -107,6 +107,7 @@ final class ReelClient {
         JSONObject session = token("pkce", new JSONObject().put("auth_code", code)
                 .put("code_verifier", flow.getString("v")));
         VaultCache.clear(context); // possibly another account: never show its saves
+        KeysActivity.remember(context, null);
         saveSession(session);
         try {
             String pendingLink = ShareLinks.extract(flow.optString("link", null));
@@ -158,9 +159,11 @@ final class ReelClient {
         store.remove(PKCE);
         store.remove(RETURN_SHARE);
         VaultCache.clear(context);
+        KeysActivity.remember(context, null);
     }
 
-    synchronized void queue(String url) throws Exception {
+    /** Queues a link. The receipt's "ai" says whether it will be processed: own | free | none. */
+    synchronized JSONObject queue(String url) throws Exception {
         String access = currentAccessToken();
         String request = Uri.parse(API + "/process/url").buildUpon()
                 .appendQueryParameter("url", url).toString();
@@ -184,6 +187,22 @@ final class ReelClient {
         if (queued.optString("note_id").isEmpty()) {
             throw new IOException("No queue receipt. Check the vault before sharing again.");
         }
+        return queued;
+    }
+
+    // ── Bring your own AI key (docs/byok.md). Keys go up; only last4 ever comes back. ──
+
+    JSONObject aiOverview() throws Exception {
+        return new JSONObject(authorized("GET", API + "/account/ai", null).body);
+    }
+
+    JSONObject saveAiKey(String provider, String key) throws Exception {
+        return new JSONObject(authorized("POST", API + "/account/ai/keys/" + Uri.encode(provider),
+                new JSONObject().put("key", key)).body);
+    }
+
+    JSONObject deleteAiKey(String provider) throws Exception {
+        return new JSONObject(authorized("DELETE", API + "/account/ai/keys/" + Uri.encode(provider), null).body);
     }
 
     /** "Since your last visit" summary for the home sheet. */
@@ -272,7 +291,7 @@ final class ReelClient {
             throw new SignInRequired();
         }
         if (result.status < 200 || result.status >= 300) {
-            throw new IOException("ReelSharing API error (HTTP " + result.status + ").");
+            throw new ApiError(result.status, result.body);
         }
         return result;
     }
@@ -363,8 +382,10 @@ final class ReelClient {
             }
             int status = conn.getResponseCode();
             String body = "";
-            if (status >= 200 && status < 300) {
-                try (InputStream in = conn.getInputStream()) {
+            InputStream stream = status >= 200 && status < 300 ? conn.getInputStream()
+                    : status >= 400 && status < 500 ? conn.getErrorStream() : null;
+            if (stream != null) {
+                try (InputStream in = stream) {
                     ByteArrayOutputStream out = new ByteArrayOutputStream();
                     byte[] buffer = new byte[4096];
                     for (int n; (n = in.read(buffer)) != -1; ) {
@@ -402,5 +423,23 @@ final class ReelClient {
         Response(int status, String body) { this.status = status; this.body = body; }
     }
     private static final class AuthRejected extends IOException {}
+
+    /** A non-2xx answer. {@link #detail} is the server's sentence for the user, if it sent one. */
+    static final class ApiError extends IOException {
+        final int status;
+        final String detail;
+
+        ApiError(int status, String body) {
+            super("ReelSharing API error (HTTP " + status + ").");
+            this.status = status;
+            String said = "";
+            try {
+                said = new JSONObject(body).optString("detail", "");
+            } catch (Exception ignored) {
+                // Not JSON: keep the generic message.
+            }
+            this.detail = said;
+        }
+    }
     static final class SignInRequired extends IOException {}
 }

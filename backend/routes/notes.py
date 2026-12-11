@@ -9,7 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Header
 from pydantic import BaseModel, Field
 
 from database import supabase
-from services import auth_cache
+from services import ai_keys, auth_cache
 from services.embedder import get_query_embedding
 from services import summarizer
 from services.content_details import CATEGORIES, DETAILS_KEY, media_duration
@@ -55,7 +55,7 @@ def _details_match(note: dict, query: str) -> bool:
 
 _COMPACT_COLUMNS = (
     "id, title, platform, original_url, thumbnail_url, duration_seconds, status, status_message, "
-    "error_message, category, summary, intent, next_actions, user_state, open_count, remind_at, "
+    "error_message, error_code, category, summary, intent, next_actions, user_state, open_count, remind_at, "
     "evidence, created_at, note_tags(tag, source), note_frames(frame_index, public_url)"
 )
 
@@ -113,9 +113,13 @@ async def semantic_search(
     authorization: str = Header(...),
 ):
     user_id = _get_user_id(authorization)
+    keys = ai_keys.own_keys(user_id)
+    if not keys or not keys.jina:
+        # Search by meaning needs the user's own Jina key; match words instead.
+        return {"notes": list_notes(authorization=authorization, search=q)["notes"], "chunks": [], "mode": "text"}
 
-    # Embed the query
-    query_embedding = await get_query_embedding(q)
+    with ai_keys.using(keys):
+        query_embedding = await get_query_embedding(q)
     if not query_embedding:
         raise HTTPException(status_code=500, detail="Failed to generate query embedding")
 
@@ -132,7 +136,7 @@ async def semantic_search(
 
     # Group by note_id and fetch note details
     if not result.data:
-        return {"notes": []}
+        return {"notes": [], "mode": "semantic"}
 
     note_ids = list({row["note_id"] for row in result.data})
     notes_result = (
@@ -145,7 +149,7 @@ async def semantic_search(
 
     by_id = {row["id"]: row for row in notes_result.data or []}
     ranked = dict.fromkeys(row["note_id"] for row in result.data)
-    return {"notes": [by_id[nid] for nid in ranked if nid in by_id], "chunks": result.data}
+    return {"notes": [by_id[nid] for nid in ranked if nid in by_id], "chunks": result.data, "mode": "semantic"}
 
 
 @router.get("/{note_id}")
@@ -199,8 +203,14 @@ async def add_content_details(note_id: str, authorization: str = Header(...)):
         "platform": note["platform"],
         "duration": note["duration_seconds"] or media_duration(metadata),
     }
+    keys = ai_keys.own_keys(user_id)
+    if not keys:
+        raise HTTPException(status_code=402, detail="Add your own free Groq key in Settings → AI keys to do this.")
     try:
-        result = await summarizer.generate_structured_note(source, transcript, frames, page_text=page_text)
+        with ai_keys.using(keys):
+            result = await summarizer.generate_structured_note(source, transcript, frames, page_text=page_text)
+    except ai_keys.KeyProblem as exc:
+        raise HTTPException(status_code=402, detail=str(exc))
     except summarizer.SummaryFailed as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     details = result.get("content_details")
@@ -285,7 +295,7 @@ def retry_note(note_id: str, background_tasks: BackgroundTasks, authorization: s
         raise HTTPException(status_code=422, detail="Uploaded files aren't kept after processing. Upload the file again.")
     if note["status"] != "failed" or not claim_retry(note_id, user_id):
         raise HTTPException(status_code=409, detail="Only failed notes can be retried (this one may already be retrying)")
-    background_tasks.add_task(run_pipeline, note_id=note_id, url=note["original_url"])
+    background_tasks.add_task(run_pipeline, note_id=note_id, url=note["original_url"], user_id=user_id)
     return {"note_id": note_id, "status": "pending"}
 
 

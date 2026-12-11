@@ -4,13 +4,17 @@ Used for both transcript segments (audio pipeline) and frame descriptions (visua
 """
 import logging
 import httpx
-from config import settings
+from services import ai_keys
 
 logger = logging.getLogger(__name__)
 
 JINA_URL = "https://api.jina.ai/v1/embeddings"
 JINA_MODEL = "jina-embeddings-v3"
 EMBED_DIMS = 1024
+
+
+class NoEmbeddingKey(RuntimeError):
+    """The job has no Jina key: search between saves is skipped, nothing else fails."""
 
 
 async def get_embeddings(texts: list[str], task: str = "retrieval.passage") -> list[list[float]]:
@@ -20,6 +24,9 @@ async def get_embeddings(texts: list[str], task: str = "retrieval.passage") -> l
     """
     if not texts:
         return []
+    key = ai_keys.current().jina
+    if not key:
+        raise NoEmbeddingKey("No Jina key for this job")
 
     logger.info("Jina: embedding %d texts (model=%s, dims=%d, task=%s)",
                 len(texts), JINA_MODEL, EMBED_DIMS, task)
@@ -35,7 +42,7 @@ async def get_embeddings(texts: list[str], task: str = "retrieval.passage") -> l
                 response = await client.post(
                     JINA_URL,
                     headers={
-                        "Authorization": f"Bearer {settings.jina_api_key}",
+                        "Authorization": f"Bearer {key}",
                         "Content-Type": "application/json",
                     },
                     json={
@@ -51,6 +58,9 @@ async def get_embeddings(texts: list[str], task: str = "retrieval.passage") -> l
                 all_embeddings.extend(batch_embeddings)
                 logger.debug("Jina: batch returned %d embeddings", len(batch_embeddings))
             except httpx.HTTPStatusError as e:
+                problem = ai_keys.key_problem(e, "jina")
+                if problem and ai_keys.current().source == "own":
+                    ai_keys.flag_key(ai_keys.current().user_id, "jina", problem.code, str(problem))
                 logger.error(
                     "Jina API HTTP error (status=%d, batch %d–%d): %s",
                     e.response.status_code, i, i + len(batch) - 1, e.response.text[:300],

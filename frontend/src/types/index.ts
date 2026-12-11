@@ -84,6 +84,36 @@ export interface Note {
   open_count: number;
   remind_at: string | null;
   evidence: Evidence;
+  // Bring your own AI key
+  error_code?: string | null;
+  ai_keys?: "own" | "free" | null;
+}
+
+export type AiMode = "own" | "free" | "none";
+
+export interface AiKeyStatus {
+  provider: string;
+  label: string;
+  required: boolean;
+  purpose: string;
+  get_key_url: string;
+  set: boolean;
+  last4: string | null;
+  status: "ok" | "invalid" | "limited" | null;
+  last_error: string | null;
+  verified_at: string | null;
+}
+
+export interface AiAccount {
+  mode: AiMode;
+  free_reels: { used: number; limit: number; left: number };
+  keys: AiKeyStatus[];
+}
+
+export interface ProcessResponse {
+  note_id: string;
+  status: string;
+  ai?: { mode: AiMode; free_left: number } | null;
 }
 
 export interface MemoryCard {

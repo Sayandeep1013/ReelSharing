@@ -611,7 +611,7 @@ class ReelEndToEnd(unittest.TestCase):
                                    params={"url": "https://www.instagram.com/reel/fixture-col/"}).json()["note_id"]
             row = self.client.get(f"/notes/{nid}", headers=self.headers).json()
             self.assertEqual(row["status"], "done", row.get("error_message"))
-            self.assertIn('"collections": ["1-2 short names (1-3 words)"]', prompts[0])
+            self.assertIn('"collections": ["1-2 theme names (1-3 words) for shelves this save belongs on"]', prompts[0])
             self.assertIn("The user already has these collections: Recipe. Reuse one when it fits.", prompts[0])
             names = {c["id"]: c["name"] for c in self.db.tables["collections"]}
             # "recipes " reuses "Recipe"; "apple desserts" is new, and made by the AI.

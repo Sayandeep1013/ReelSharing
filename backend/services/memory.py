@@ -48,13 +48,13 @@ def normalize_intent(value) -> str:
     return "reference"
 
 
-def new_action(text: str, source: str = "ai") -> dict | None:
+def new_action(text: str, source: str = "ai", action_id: str | None = None) -> dict | None:
     if not isinstance(text, str):
         return None
     clean = " ".join(text.split())[:MAX_ACTION_CHARS]
     if not clean:
         return None
-    return {"id": uuid.uuid4().hex[:10], "text": clean, "done": False, "source": source}
+    return {"id": action_id or uuid.uuid4().hex[:10], "text": clean, "done": False, "source": source}
 
 
 def normalize_actions(raw) -> list[dict]:

@@ -78,7 +78,8 @@ public final class SaveJob extends JobService {
     }
 
     static int idFor(String url) {
-        return url.hashCode(); // this app schedules no other jobs
+        int id = url.hashCode();
+        return SyncJob.reserved(id) ? id + 16 : id;   // never collide with the sync jobs
     }
 
     @Override public boolean onStartJob(JobParameters params) {
@@ -93,6 +94,7 @@ public final class SaveJob extends JobService {
             if (!run.compareAndSet(WAITING, SENT)) return;
             try {
                 JSONObject receipt = new ReelClient(app).queue(url);
+                SyncJob.follow(app);   // bring the summary onto the phone once the server is done
                 JSONObject ai = receipt.optJSONObject("ai");
                 String mode = ai == null ? "" : ai.optString("mode");
                 if ("none".equals(mode)) {

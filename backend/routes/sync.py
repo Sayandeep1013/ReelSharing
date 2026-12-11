@@ -1,0 +1,214 @@
+"""
+Local-first sync for the phone app (docs/local-first-sync.md).
+GET /sync/changes pulls the saves changed since a cursor; POST /sync/ops pushes
+the phone's queued changes through the same do_* functions as the REST routes.
+"""
+import base64
+import binascii
+import json
+import logging
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from database import supabase
+from routes import notes
+from routes.memory import _load_memory
+from services.memory import advance_visit, parse_ts, utcnow
+from services.processor import sweep_stale_jobs
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/sync", tags=["sync"])
+
+SYNC_COLUMNS = (
+    "id, title, platform, original_url, thumbnail_url, duration_seconds, status, status_message, "
+    "error_message, error_code, category, summary, key_points, important_moments, visible_text, "
+    "review_questions, resources, intent, next_actions, user_state, open_count, last_opened_at, remind_at, "
+    "evidence, metadata, ai_keys, created_at, updated_at, note_tags(tag, source), "
+    "note_frames(frame_index, timestamp_seconds, public_url, description)"
+)
+DEFAULT_LIMIT, MAX_LIMIT = 200, 500
+OVERLAP = timedelta(minutes=2)  # a transaction that committed late is still pulled next time
+MAX_OPS = 50
+KEEP_OPS = timedelta(days=30)
+PRUNE_EVERY_S = 3600.0
+_last_prune: dict[str, float] = {}
+
+
+def _iso(ts: datetime) -> str:
+    """UTC with a 'Z' and full microseconds: no '+' to escape, and equal to the stored value."""
+    return ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _is_uuid(value) -> bool:
+    try:
+        return isinstance(value, str) and str(uuid.UUID(value)) == value.lower()
+    except ValueError:
+        return False
+
+
+def encode_cursor(ts: datetime, last_id: str | None) -> str:
+    raw = json.dumps({"ts": _iso(ts), "id": last_id}, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def decode_cursor(cursor: str) -> tuple[datetime, str | None]:
+    try:
+        data = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        ts, last_id = parse_ts(data["ts"]), data.get("id")
+    except (ValueError, TypeError, KeyError, AttributeError, binascii.Error):
+        ts, last_id = None, None
+    if ts is None or (last_id is not None and not _is_uuid(last_id)):
+        raise HTTPException(status_code=400, detail="Invalid cursor")
+    return ts, last_id
+
+
+def _visit_memory(user_id: str, now: datetime, visit: bool) -> dict:
+    """The same visit rule as GET /memory/recap."""
+    memory = _load_memory(user_id)
+    if visit:
+        _, memory = advance_visit(memory, now)
+        supabase.table("user_memory").upsert({"user_id": user_id, **memory}, on_conflict="user_id").execute()
+    memory = memory or {}
+    return {"previous_visit_at": memory.get("previous_visit_at"), "last_seen_at": memory.get("last_seen_at")}
+
+
+@router.get("/changes")
+def changes(authorization: str = Header(...), cursor: Optional[str] = None,
+            limit: int = DEFAULT_LIMIT, visit: bool = False):
+    user_id = notes._get_user_id(authorization)
+    started = utcnow()
+    since, after_id = decode_cursor(cursor) if cursor else (None, None)
+    limit = max(1, min(limit, MAX_LIMIT))
+    sweep_stale_jobs(user_id)
+
+    query = supabase.table("notes").select(SYNC_COLUMNS).eq("user_id", user_id)
+    if since and after_id:
+        ts = _iso(since)
+        query = query.or_(f'updated_at.gt."{ts}",and(updated_at.eq."{ts}",id.gt."{after_id}")')
+    elif since:
+        query = query.gte("updated_at", _iso(since))
+    rows = query.order("updated_at").order("id").limit(limit + 1).execute().data or []
+    more = len(rows) > limit
+    rows = rows[:limit]
+
+    if more:
+        next_cursor = encode_cursor(parse_ts(rows[-1]["updated_at"]), rows[-1]["id"])
+    else:
+        floor = started - OVERLAP
+        next_cursor = encode_cursor(max(floor, since) if since else floor, None)
+
+    deleted = []
+    if after_id is None:  # first page of a sync
+        tombstones = supabase.table("deleted_notes").select("note_id").eq("user_id", user_id)
+        if since:
+            tombstones = tombstones.gte("deleted_at", _iso(since))
+        deleted = [row["note_id"] for row in tombstones.execute().data or []]
+
+    return {"notes": rows, "deleted": deleted, "cursor": next_cursor, "more": more,
+            "memory": _visit_memory(user_id, started, visit)}
+
+
+class Op(BaseModel):
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    type: str = ""
+    note_id: str = ""
+    args: Optional[dict] = None
+
+
+class OpsBody(BaseModel):
+    ops: list[Op] = Field(max_length=MAX_OPS)
+
+
+def _bad(detail: str) -> HTTPException:
+    return HTTPException(status_code=400, detail=detail)
+
+
+def _action_id(args: dict) -> str:
+    action_id = args.get("action_id")
+    if not isinstance(action_id, str) or not action_id:
+        raise _bad("action_id is required")
+    return action_id
+
+
+def _apply(user_id: str, op: Op, background_tasks: BackgroundTasks):
+    args, note_id = op.args or {}, op.note_id
+    if op.type == "opened":
+        notes.do_mark_opened(user_id, note_id)
+    elif op.type == "state":
+        notes.do_update_memory(user_id, note_id, {"user_state": args.get("user_state")})
+    elif op.type == "action_done":
+        if not isinstance(args.get("done"), bool):
+            raise _bad("done must be true or false")
+        notes.do_update_action(user_id, note_id, _action_id(args), done=args["done"])
+    elif op.type == "action_add":
+        text = args.get("text")
+        if not isinstance(text, str) or not 1 <= len(text) <= 140:
+            raise _bad("text must be 1-140 characters")
+        notes.do_add_action(user_id, note_id, text, action_id=_action_id(args))
+    elif op.type == "action_delete":
+        notes.do_delete_action(user_id, note_id, _action_id(args))
+    elif op.type == "delete":
+        notes.do_delete_note(user_id, note_id)
+    elif op.type == "retry":
+        notes.do_retry(user_id, note_id, background_tasks)
+    else:
+        raise _bad(f"Unknown operation type: {op.type[:40]}")
+
+
+def _record(user_id: str, op_id: str):
+    supabase.table("applied_ops").upsert({"user_id": user_id, "op_id": op_id},
+                                         on_conflict="user_id,op_id", ignore_duplicates=True).execute()
+    now = time.monotonic()
+    if now - _last_prune.get(user_id, -PRUNE_EVERY_S) >= PRUNE_EVERY_S:
+        _last_prune[user_id] = now
+        cutoff = _iso(utcnow() - KEEP_OPS)
+        supabase.table("applied_ops").delete().eq("user_id", user_id).lt("applied_at", cutoff).execute()
+
+
+def _run(user_id: str, op: Op, applied: set[str], background_tasks: BackgroundTasks) -> dict:
+    if op.id in applied:
+        return {"id": op.id, "outcome": "duplicate"}
+    if not _is_uuid(op.note_id):
+        return {"id": op.id, "outcome": "rejected", "detail": "note_id must be a save's id"}
+    try:
+        _apply(user_id, op, background_tasks)
+    except HTTPException as e:
+        gone = e.status_code == 404 and e.detail == notes.NOTE_NOT_FOUND
+        return {"id": op.id, "outcome": "gone" if gone else "rejected", "detail": str(e.detail)}
+    _record(user_id, op.id)
+    applied.add(op.id)
+    return {"id": op.id, "outcome": "applied"}
+
+
+@router.post("/ops")
+def push_ops(body: OpsBody, background_tasks: BackgroundTasks, authorization: str = Header(...)):
+    """
+    Applies the phone's queued changes in order. gone/rejected ops are dropped by the
+    phone; any other failure answers 503 before the failing op is recorded, so the
+    phone sends the batch again and the ops already applied come back as duplicate.
+    """
+    user_id = notes._get_user_id(authorization)
+    results, touched = [], []
+    try:
+        ids = [op.id for op in body.ops]
+        applied = {row["op_id"] for row in (
+            supabase.table("applied_ops").select("op_id").eq("user_id", user_id).in_("op_id", ids).execute().data
+            or [])} if ids else set()
+        for op in body.ops:
+            results.append(_run(user_id, op, applied, background_tasks))
+            if _is_uuid(op.note_id) and op.note_id not in touched:
+                touched.append(op.note_id)
+        rows = (supabase.table("notes").select(SYNC_COLUMNS).eq("user_id", user_id).in_("id", touched)
+                .execute().data or []) if touched else []
+    except Exception:
+        logger.exception("Sync ops failed for user %s", user_id[:8])
+        # Background work already queued (a claimed retry) still has to run.
+        return JSONResponse(status_code=503, background=background_tasks,
+                            content={"detail": "Couldn't save changes right now. They will be sent again."})
+    return {"results": results, "notes": rows}

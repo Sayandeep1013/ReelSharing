@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- "Saved to your vault" after a share; the save happens in the background. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Keeps the vault on the phone fresh every few hours, also after a reboot (SyncJob). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <application android:allowBackup="false" android:label="ReelSharing"
         android:icon="@drawable/ic_share" android:usesCleartextTraffic="false">
         <!-- The full app. Keeps the MainActivity name so existing home-screen icons still work. -->
@@ -60,6 +62,8 @@
             android:launchMode="singleTop" />
         <!-- Sends a shared link to the vault after the share popup has closed. -->
         <service android:name=".SaveJob" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".SyncJob" android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
     </application>
 </manifest>

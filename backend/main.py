@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from config import settings
-from routes import account, memory, notes, process
+from routes import account, memory, notes, process, sync
 from services.processor import sweep_stale_jobs
 
 # ── Logging setup ──────────────────────────────────────────
@@ -39,6 +39,7 @@ app.include_router(notes.router)
 app.include_router(process.router)
 app.include_router(memory.router)
 app.include_router(account.router)
+app.include_router(sync.router)
 
 
 @app.get("/health")

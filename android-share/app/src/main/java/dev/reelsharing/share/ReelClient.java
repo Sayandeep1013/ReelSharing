@@ -106,7 +106,7 @@ final class ReelClient {
         }
         JSONObject session = token("pkce", new JSONObject().put("auth_code", code)
                 .put("code_verifier", flow.getString("v")));
-        VaultCache.clear(context); // possibly another account: never show its saves
+        Vault.get(context).clear(); // possibly another account: never show its saves
         KeysActivity.remember(context, null);
         saveSession(session);
         try {
@@ -158,7 +158,8 @@ final class ReelClient {
         store.remove(SESSION);
         store.remove(PKCE);
         store.remove(RETURN_SHARE);
-        VaultCache.clear(context);
+        Vault.get(context).clear();
+        SyncJob.cancelAll(context);
         KeysActivity.remember(context, null);
     }
 
@@ -190,6 +191,22 @@ final class ReelClient {
         return queued;
     }
 
+    // ── Sync (docs/local-first-sync.md) ──
+
+    /** What changed since {@code cursor} (null: everything). visit=true also records a visit. */
+    JSONObject changes(String cursor, boolean visit, int limit) throws Exception {
+        Uri.Builder url = Uri.parse(API + "/sync/changes").buildUpon()
+                .appendQueryParameter("visit", String.valueOf(visit))
+                .appendQueryParameter("limit", String.valueOf(limit));
+        if (cursor != null) url.appendQueryParameter("cursor", cursor);
+        return new JSONObject(authorized("GET", url.toString(), null).body);
+    }
+
+    /** Upload changes made on the phone. Each has its own id, so sending twice is harmless. */
+    JSONObject pushOps(JSONArray ops) throws Exception {
+        return new JSONObject(authorized("POST", API + "/sync/ops", new JSONObject().put("ops", ops)).body);
+    }
+
     // ── Bring your own AI key (docs/byok.md). Keys go up; only last4 ever comes back. ──
 
     JSONObject aiOverview() throws Exception {
@@ -203,62 +220,6 @@ final class ReelClient {
 
     JSONObject deleteAiKey(String provider) throws Exception {
         return new JSONObject(authorized("DELETE", API + "/account/ai/keys/" + Uri.encode(provider), null).body);
-    }
-
-    /** "Since your last visit" summary for the home sheet. */
-    JSONObject recap() throws Exception {
-        return recap(true);
-    }
-
-    /** visit=true when the user just opened the app; refreshes pass false. */
-    JSONObject recap(boolean visit) throws Exception {
-        Response result = authorized("GET", API + "/memory/recap?visit=" + visit, null);
-        return new JSONObject(result.body);
-    }
-
-    /** Every save, newest first, without transcripts (list rows only). */
-    JSONArray notes() throws Exception {
-        Response result = authorized("GET", API + "/notes/?compact=true", null);
-        return new JSONObject(result.body).optJSONArray("notes");
-    }
-
-    JSONObject note(String noteId) throws Exception {
-        return new JSONObject(authorized("GET", API + "/notes/" + Uri.encode(noteId), null).body);
-    }
-
-    synchronized void markOpened(String noteId) throws Exception {
-        authorized("POST", API + "/notes/" + Uri.encode(noteId) + "/opened", null);
-    }
-
-    /** new | opened | done | archived */
-    synchronized JSONObject setState(String noteId, String state) throws Exception {
-        return new JSONObject(authorized("POST", API + "/notes/" + Uri.encode(noteId) + "/memory",
-                new JSONObject().put("user_state", state)).body);
-    }
-
-    synchronized JSONObject setActionDone(String noteId, String actionId, boolean done) throws Exception {
-        return new JSONObject(authorized("POST", API + "/notes/" + Uri.encode(noteId) + "/actions/"
-                + Uri.encode(actionId), new JSONObject().put("done", done)).body);
-    }
-
-    synchronized JSONObject addAction(String noteId, String text) throws Exception {
-        return new JSONObject(authorized("POST", API + "/notes/" + Uri.encode(noteId) + "/actions",
-                new JSONObject().put("text", text)).body);
-    }
-
-    /** Delete a save everywhere: the note, its frames and every memory-layer trace. */
-    synchronized void deleteNote(String noteId) throws Exception {
-        authorized("DELETE", API + "/notes/" + Uri.encode(noteId), null);
-    }
-
-    synchronized void retry(String noteId) throws Exception {
-        authorized("POST", API + "/notes/" + Uri.encode(noteId) + "/retry", null);
-    }
-
-    /** Tick off one to-do from the home sheet. */
-    synchronized void completeAction(String noteId, String actionId) throws Exception {
-        authorized("POST", API + "/notes/" + Uri.encode(noteId) + "/actions/" + Uri.encode(actionId),
-                new JSONObject().put("done", true));
     }
 
     /** Wake the API while the user reads the share sheet, so Save is fast. Fire and forget. */

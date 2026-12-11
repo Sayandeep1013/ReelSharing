@@ -39,8 +39,13 @@ final class Vault {
     static synchronized Vault get(Context context) {
         if (instance == null) {
             instance = new Vault(context.getApplicationContext());
-            // 0.4.4 kept a JSON copy of the vault in files; the database replaces it.
-            deleteTree(new File(context.getApplicationContext().getFilesDir(), "vault-cache"));
+            // 0.4.x kept a JSON copy of the vault in files. Move it into the database so the
+            // first open after updating is instant too, then drop the files.
+            File legacy = new File(context.getApplicationContext().getFilesDir(), "vault-cache");
+            if (legacy.exists()) {
+                instance.importLegacy(legacy);
+                deleteTree(legacy);
+            }
         }
         return instance;
     }
@@ -48,6 +53,48 @@ final class Vault {
     private Vault(Context context) {
         this.context = context;
         this.helper = VaultDb.get(context);
+    }
+
+    /**
+     * Seed an empty vault from the files 0.4.x left behind: the list rows, replaced by the
+     * full copy of a save where one was kept. No cursor is stored, so the first sync is
+     * still a full download that replaces every row.
+     */
+    private void importLegacy(File dir) {
+        if (ready()) return;
+        try {
+            String raw = readFile(new File(dir, "vault.json"));
+            JSONArray rows = raw == null ? null : new JSONObject(raw).optJSONArray("notes");
+            if (rows == null || rows.length() == 0) return;
+            SQLiteDatabase db = helper.getWritableDatabase();
+            db.beginTransaction();
+            try {
+                for (int i = 0; i < rows.length(); i++) {
+                    JSONObject row = rows.optJSONObject(i);
+                    String id = row == null ? "" : row.optString("id");
+                    if (!id.matches("[A-Za-z0-9-]{1,64}")) continue;
+                    String full = readFile(new File(new File(dir, "notes"), id + ".json"));
+                    store(db, full != null ? new JSONObject(full) : row);
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Couldn't import the old vault copy; the first sync downloads it", e);
+        }
+    }
+
+    private static String readFile(File file) {
+        if (!file.isFile()) return null;
+        try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buffer = new byte[16384];
+            for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
+            return out.toString("UTF-8");
+        } catch (java.io.IOException e) {
+            return null;
+        }
     }
 
     // ── Reads ─────────────────────────────────────────────────────────────

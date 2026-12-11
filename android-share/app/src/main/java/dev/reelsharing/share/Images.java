@@ -1,5 +1,6 @@
 package dev.reelsharing.share;
 
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Handler;
@@ -8,17 +9,24 @@ import android.util.LruCache;
 import android.widget.ImageView;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import javax.net.ssl.HttpsURLConnection;
 
-/** Tiny HTTPS image loader for reel covers: downsampled, cached in memory. */
+/** Tiny HTTPS image loader for reel covers: downsampled, cached in memory and on disk. */
 final class Images {
     private static final int MAX_BYTES = 6 * 1024 * 1024;
+    private static final long DISK_BUDGET = 40L * 1024 * 1024;   // covers kept for instant, offline opens
     private static final LruCache<String, Bitmap> CACHE =
             new LruCache<String, Bitmap>((int) (Runtime.getRuntime().maxMemory() / 1024 / 8)) {
                 @Override protected int sizeOf(String key, Bitmap value) {
@@ -40,8 +48,14 @@ final class Images {
             view.setImageBitmap(hit);
             return;
         }
+        final File disk = diskFile(view.getContext(), url);
         POOL.execute(() -> {
-            Bitmap bitmap = fetch(url, targetPx);
+            byte[] data = read(disk);
+            if (data == null) {
+                data = fetch(url);
+                if (data != null) write(disk, data);
+            }
+            Bitmap bitmap = data == null ? null : decode(data, targetPx);
             if (bitmap != null) CACHE.put(url, bitmap);
             MAIN.post(() -> {
                 if (bitmap != null && url.equals(view.getTag())) view.setImageBitmap(bitmap);
@@ -49,7 +63,80 @@ final class Images {
         });
     }
 
-    private static Bitmap fetch(String address, int targetPx) {
+    /** Sign-out or another account: forget every cover. */
+    static void clear(Context context) {
+        CACHE.evictAll();
+        File[] files = new File(context.getApplicationContext().getCacheDir(), "covers").listFiles();
+        if (files != null) for (File f : files) f.delete();
+    }
+
+    private static File diskFile(Context context, String url) {
+        try {
+            MessageDigest sha = MessageDigest.getInstance("SHA-1");
+            StringBuilder name = new StringBuilder();
+            for (byte b : sha.digest(url.getBytes(StandardCharsets.UTF_8))) name.append(String.format("%02x", b));
+            return new File(new File(context.getApplicationContext().getCacheDir(), "covers"), name.toString());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static byte[] read(File file) {
+        if (file == null || !file.isFile()) return null;
+        try (InputStream in = new FileInputStream(file)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream((int) file.length());
+            byte[] buffer = new byte[16384];
+            for (int n; (n = in.read(buffer)) != -1; ) out.write(buffer, 0, n);
+            file.setLastModified(System.currentTimeMillis());   // recently shown covers are kept longest
+            return out.toByteArray();
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static synchronized void write(File file, byte[] data) {
+        if (file == null) return;
+        File dir = file.getParentFile();
+        if (dir == null || (!dir.isDirectory() && !dir.mkdirs())) return;
+        File temp = new File(dir, file.getName() + ".tmp");
+        try (FileOutputStream out = new FileOutputStream(temp)) {
+            out.write(data);
+        } catch (IOException e) {
+            temp.delete();
+            return;
+        }
+        if (!temp.renameTo(file)) temp.delete();
+        trim(dir);
+    }
+
+    /** Drop the least recently shown covers once the folder passes its budget. */
+    private static void trim(File dir) {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        long total = 0;
+        for (File f : files) total += f.length();
+        if (total <= DISK_BUDGET) return;
+        Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        for (File f : files) {
+            if (total <= DISK_BUDGET * 3 / 4) break;
+            total -= f.length();
+            f.delete();
+        }
+    }
+
+    private static Bitmap decode(byte[] data, int targetPx) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
+        if (bounds.outWidth <= 0) return null;
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        int sample = 1;
+        while (bounds.outWidth / (sample * 2) >= Math.max(targetPx, 1)) sample *= 2;
+        options.inSampleSize = sample;
+        return BitmapFactory.decodeByteArray(data, 0, data.length, options);
+    }
+
+    private static byte[] fetch(String address) {
         HttpsURLConnection conn = null;
         try {
             conn = (HttpsURLConnection) new URL(address).openConnection();
@@ -59,7 +146,6 @@ final class Images {
             if (conn.getResponseCode() != 200) return null;
             String type = conn.getContentType();
             if (type == null || !type.startsWith("image/")) return null;
-            byte[] data;
             try (InputStream in = conn.getInputStream()) {
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buffer = new byte[8192];
@@ -67,17 +153,8 @@ final class Images {
                     if (out.size() + n > MAX_BYTES) return null;
                     out.write(buffer, 0, n);
                 }
-                data = out.toByteArray();
+                return out.toByteArray();
             }
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
-            if (bounds.outWidth <= 0) return null;
-            BitmapFactory.Options options = new BitmapFactory.Options();
-            int sample = 1;
-            while (bounds.outWidth / (sample * 2) >= Math.max(targetPx, 1)) sample *= 2;
-            options.inSampleSize = sample;
-            return BitmapFactory.decodeByteArray(data, 0, data.length, options);
         } catch (IOException | RuntimeException e) {
             return null; // a missing cover just leaves the frame empty
         } finally {

@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Header, BackgroundTasks, UploadFil
 from fastapi.responses import JSONResponse
 
 from database import supabase
+from services import auth_cache
 from config import settings
 from services.processor import run_pipeline
 from services.downloader import get_platform_from_url
@@ -25,11 +26,16 @@ def _get_user_id(authorization: str) -> str:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing Authorization header")
     token = authorization.split(" ", 1)[1]
+    cached = auth_cache.lookup(token)
+    if cached:
+        return cached
     try:
         user = supabase.auth.get_user(token)
-        return user.user.id
+        user_id = user.user.id
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
+    auth_cache.remember(token, user_id)
+    return user_id
 
 
 def _create_note(user_id: str, url: str = None, platform: str = "upload") -> str:
@@ -45,7 +51,7 @@ def _create_note(user_id: str, url: str = None, platform: str = "upload") -> str
 
 
 @router.post("/url")
-async def submit_url(
+def submit_url(
     url: str,
     background_tasks: BackgroundTasks,
     authorization: str = Header(...),

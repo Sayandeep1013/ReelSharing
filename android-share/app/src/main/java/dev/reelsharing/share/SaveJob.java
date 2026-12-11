@@ -13,6 +13,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.PersistableBundle;
+import android.util.Log;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -26,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * network if the phone is offline.
  */
 public final class SaveJob extends JobService {
+    private static final String TAG = "ReelSharing";
     private static final String URL = "url";
     private static final String CHANNEL = "saves";
     private static final int WAITING = 0, SENT = 1, STOPPED = 2;
@@ -50,14 +52,17 @@ public final class SaveJob extends JobService {
                 if (jobs.schedule(job(context, id, url).setExpedited(true).build()) == JobScheduler.RESULT_SUCCESS) {
                     return Queued.STARTED;
                 }
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException e) {
                 // Out of expedited quota: fall through to a regular job.
+                Log.w(TAG, "Expedited save job refused, trying a regular one", e);
             }
         }
         try {
             return jobs.schedule(job(context, id, url).build()) == JobScheduler.RESULT_SUCCESS
                     ? Queued.STARTED : Queued.FAILED;
         } catch (RuntimeException e) {
+            // Logged: this was silent when Android 14+ refused jobs without ACCESS_NETWORK_STATE.
+            Log.e(TAG, "Couldn't schedule the save job", e);
             return Queued.FAILED;
         }
     }

@@ -307,18 +307,35 @@ class ReelEndToEnd(unittest.TestCase):
         async def one_frame(frame):
             return {**frame, "description": "A crumble in a dish"}
 
-        with patch.object(processor.downloader, "download_from_url", AsyncMock(side_effect=RuntimeError("login required"))), \
-                patch.object(processor.page_reader, "read_page", AsyncMock(return_value=page)), \
-                patch.object(processor.page_reader, "download_image", fake_image), \
-                patch.object(processor.vision, "analyze_frame", one_frame):
-            posted = self.client.post("/process/url", headers=self.headers, params={"url": "https://www.instagram.com/reel/fixture4/"})
-        nid = posted.json()["note_id"]
-        row = self.client.get(f"/notes/{nid}", headers=self.headers).json()
-        self.assertEqual(row["status"], "done", row.get("error_message"))
-        self.assertEqual(row["evidence"], "page")
-        self.assertEqual(len(row["note_frames"]), 1)
-        self.assertTrue(row["note_frames"][0]["public_url"])
-        self.assertIn(f"{nid}/frame_000.jpg", self.db.uploaded)
+        # A block, and a plain download error (seen live: yt-dlp couldn't merge DASH
+        # streams without ffmpeg): both deserve the caption fallback before failing.
+        for n, problem in enumerate(("login required",
+                "ERROR: You have requested merging of multiple formats but ffmpeg is not installed. Aborting")):
+            with self.subTest(problem=problem), \
+                    patch.object(processor.downloader, "download_from_url", AsyncMock(side_effect=RuntimeError(problem))), \
+                    patch.object(processor.page_reader, "read_page", AsyncMock(return_value=page)), \
+                    patch.object(processor.page_reader, "download_image", fake_image), \
+                    patch.object(processor.vision, "analyze_frame", one_frame):
+                posted = self.client.post("/process/url", headers=self.headers,
+                                          params={"url": f"https://www.instagram.com/reel/fixture4{n}/"})
+                nid = posted.json()["note_id"]
+                row = self.client.get(f"/notes/{nid}", headers=self.headers).json()
+                self.assertEqual(row["status"], "done", row.get("error_message"))
+                self.assertEqual(row["evidence"], "page")
+                self.assertEqual(len(row["note_frames"]), 1)
+                self.assertTrue(row["note_frames"][0]["public_url"])
+                self.assertIn(f"{nid}/frame_000.jpg", self.db.uploaded)
+
+    def test_too_long_video_fails_without_caption_fallback(self):
+        too_long = AsyncMock(side_effect=processor.downloader.VideoTooLong("longer than the 3-minute limit"))
+        with patch.object(processor.downloader, "download_from_url", too_long), \
+                patch.object(processor.page_reader, "read_page", new_callable=AsyncMock) as page:
+            posted = self.client.post("/process/url", headers=self.headers,
+                                      params={"url": "https://www.instagram.com/reel/fixture-long/"})
+        row = self.client.get(f"/notes/{posted.json()['note_id']}", headers=self.headers).json()
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("3-minute", row["error_message"])
+        page.assert_not_awaited()
 
     def test_retry_failed_note_and_memory_endpoints(self):
         self.fixture_providers()

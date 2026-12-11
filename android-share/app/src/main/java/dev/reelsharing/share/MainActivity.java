@@ -1,6 +1,10 @@
 package dev.reelsharing.share;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -14,13 +18,18 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
+import android.widget.ProgressBar;
 import android.widget.TextView;
+import android.content.res.ColorStateList;
 import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.Locale;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 
 /**
  * The full app behind the launcher icon: your vault on the phone. What's new since
@@ -43,6 +52,18 @@ public final class MainActivity extends Activity {
     private boolean visited;
     private int generation;
     private TextView updateBadge;
+
+    // Loading feedback: the vault never sits on a bare spinner.
+    private static final int SYNC_IDLE = 0, SYNC_LOADING = 1, SYNC_FAILED = 2;
+    private final Runnable tick = this::onLoadingTick;
+    private int syncState = SYNC_IDLE;
+    private boolean announceSync;     // show "updating…" for this load (not for quiet polls)
+    private long loadStartedAt;
+    private long shownCopySavedAt;    // > 0 while the screen shows the cached copy
+    private TextView syncLine;
+    private TextView skeletonNote;
+    private TextView skeletonTimer;
+    private ProgressBar skeletonBar;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -100,50 +121,276 @@ public final class MainActivity extends Activity {
             showSignedOut();
             return;
         }
-        screen.loading("Opening your vault…");
+        if (notes == null) {
+            // Open instantly on the last vault this phone saw; the server catches up.
+            VaultCache.Vault cached = VaultCache.vault(this);
+            if (cached != null) {
+                recap = cached.recap;
+                notes = cached.notes;
+                shownCopySavedAt = cached.savedAt;
+            }
+        }
+        announceSync = true;
+        syncState = SYNC_LOADING;
+        loadStartedAt = System.currentTimeMillis();
+        if (notes != null) render();
+        else showSkeleton();
         load(!visited, true);
+        askForNotifications();
+    }
+
+    /**
+     * Android 13+: "Saved to your vault" is a notification. Ask once, here in the app,
+     * never during a share (that used to hold the share popup over your feed).
+     */
+    private void askForNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return;
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return;
+        SharedPreferences prefs = getSharedPreferences("share", MODE_PRIVATE);
+        if (prefs.getBoolean("askedNotifications", false)) return;
+        prefs.edit().putBoolean("askedNotifications", true).apply();
+        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 703);
+    }
+
+    /** The ↻ button and "tap to retry": a load the user asked for, so show its progress. */
+    private void refresh() {
+        if (loading) return;
+        announceSync = true;
+        load(false, false);
+        render();
     }
 
     /** visit: count this as a new visit. firstLoad: show errors full-screen. */
     private void load(boolean visit, boolean firstLoad) {
         if (loading) return;
         loading = true;
+        loadStartedAt = System.currentTimeMillis();
+        if (announceSync) syncState = SYNC_LOADING;
         handler.removeCallbacks(poll);
+        handler.removeCallbacks(tick);
+        handler.postDelayed(tick, 1000);
         final int ticket = ++generation;
-        ReelClient.IO.execute(() -> {
+        final android.content.Context app = getApplicationContext();
+        ReelClient.FETCH.execute(() -> {
             try {
-                JSONObject freshRecap = client.recap(visit);
-                JSONArray freshNotes = client.notes();
+                // Both requests at once: a cold server answers them together, not one after the other.
+                Callable<JSONArray> listNotes = client::notes;
+                Future<JSONArray> listing = ReelClient.FETCH.submit(listNotes);
+                final JSONObject freshRecap;
+                try {
+                    freshRecap = client.recap(visit);
+                } catch (Exception e) {
+                    listing.cancel(true);
+                    throw e;
+                }
+                JSONArray fetched = result(listing);
+                JSONArray freshNotes = fetched == null ? new JSONArray() : fetched;
+                VaultCache.saveVault(app, freshRecap, freshNotes);
                 ui(() -> {
-                    loading = false;
+                    loadFinished();
                     if (ticket != generation) return;
                     if (visit) visited = true;
                     recap = freshRecap;
-                    notes = freshNotes == null ? new JSONArray() : freshNotes;
+                    notes = freshNotes;
+                    shownCopySavedAt = 0;
+                    syncState = SYNC_IDLE;
+                    announceSync = false;
                     render();
                 });
             } catch (ReelClient.SignInRequired e) {
-                ui(() -> { loading = false; showSignedOut(); });
+                ui(() -> { loadFinished(); showSignedOut(); });
             } catch (Exception e) {
                 ui(() -> {
-                    loading = false;
-                    if (firstLoad || notes == null) {
+                    loadFinished();
+                    if (notes == null) {
                         message("Couldn't reach your vault",
-                                "The server may be waking up (it sleeps when idle). Try again in a few seconds.");
-                    } else {
-                        toast("Couldn't refresh. Pull up the menu to try again.");
+                                "The server didn't answer in time. Check your connection, then try again.");
+                        return;
                     }
+                    // Keep showing what we have; say so honestly, with a way to retry.
+                    syncState = SYNC_FAILED;
+                    announceSync = false;
+                    render();
                 });
             }
         });
+    }
+
+    private void loadFinished() {
+        loading = false;
+        handler.removeCallbacks(tick);
+    }
+
+    private static <T> T result(Future<T> future) throws Exception {
+        try {
+            return future.get();
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof Exception) throw (Exception) cause;
+            throw e;
+        }
+    }
+
+    // ── Loading feedback ───────────────────────────────────────────────────
+
+    /** First open with nothing cached: the shape of the vault, breathing, plus honest progress. */
+    private void showSkeleton() {
+        screen.clear();
+        screen.add(header(), 0);
+
+        skeletonBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        skeletonBar.setMax(1000);
+        skeletonBar.setProgressTintList(ColorStateList.valueOf(Sheet.SIGNAL));
+        skeletonBar.setProgressBackgroundTintList(ColorStateList.valueOf(Sheet.LINE));
+        LinearLayout.LayoutParams barParams = Sheet.wide(this, 10);
+        barParams.height = Sheet.px(this, 3);
+        screen.column.addView(skeletonBar, barParams);
+
+        skeletonNote = Sheet.text(this, "Opening your vault…", 13, Sheet.MUTED, Sheet.BODY);
+        screen.add(skeletonNote, 10);
+        skeletonTimer = Sheet.text(this, "", 10, Sheet.LINE, Sheet.MONO);
+        skeletonTimer.setLetterSpacing(0.12f);
+        screen.add(skeletonTimer, 4);
+
+        LinearLayout bones = Sheet.column(this, 0);
+        bones.setContentDescription("Loading your vault");
+        bones.addView(Sheet.boneLines(this, 2, 28, 10, 210));
+        bones.addView(spaced(skeletonStats(), 22));
+        bones.addView(spaced(Sheet.bone(this, 130, 11, 3), 32));
+        LinearLayout todos = Sheet.column(this, 8);
+        todos.addView(Sheet.bone(this, 0, 52, 12));
+        todos.addView(Sheet.bone(this, 0, 52, 12));
+        bones.addView(spaced(todos, 14));
+        LinearLayout tabs = new LinearLayout(this);
+        for (int i = 0; i < 4; i++) {
+            View tab = Sheet.bone(this, 0, 32, 8);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, Sheet.px(this, 32), 1);
+            if (i > 0) params.leftMargin = Sheet.px(this, 6);
+            tabs.addView(tab, params);
+        }
+        bones.addView(spaced(tabs, 30));
+        LinearLayout rows = Sheet.column(this, 10);
+        for (int i = 0; i < 4; i++) rows.addView(skeletonRow());
+        bones.addView(spaced(rows, 14));
+        Sheet.pulse(bones);
+        screen.add(bones, 18);
+        onLoadingTick();
+    }
+
+    private View spaced(View view, int topDp) {
+        LinearLayout.LayoutParams params = Sheet.wide(this, topDp);
+        ViewGroup.LayoutParams own = view.getLayoutParams();
+        if (own != null && own.width > 0) params.width = own.width;
+        if (own != null && own.height > 0) params.height = own.height;
+        view.setLayoutParams(params);
+        return view;
+    }
+
+    private View skeletonStats() {
+        LinearLayout row = new LinearLayout(this);
+        for (int i = 0; i < 3; i++) {
+            LinearLayout cell = Sheet.column(this, 8);
+            cell.setPadding(Sheet.px(this, 12), Sheet.px(this, 12), Sheet.px(this, 12), Sheet.px(this, 12));
+            cell.setBackground(Sheet.shape(0, Sheet.px(this, 10), Sheet.px(this, 1), Sheet.LINE));
+            cell.addView(Sheet.bone(this, 34, 20, 4));
+            cell.addView(Sheet.bone(this, 48, 8, 3));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            if (i > 0) params.leftMargin = Sheet.px(this, 8);
+            row.addView(cell, params);
+        }
+        return row;
+    }
+
+    private View skeletonRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(Sheet.px(this, 10), Sheet.px(this, 10), Sheet.px(this, 12), Sheet.px(this, 10));
+        row.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(this, 14), 0, 0));
+        View cover = Sheet.bone(this, 62, 84, 6);
+        row.addView(cover);
+        LinearLayout words = Sheet.column(this, 9);
+        words.setPadding(Sheet.px(this, 14), Sheet.px(this, 4), 0, 0);
+        words.addView(Sheet.bone(this, 90, 8, 3));
+        words.addView(Sheet.bone(this, 0, 14, 4));
+        words.addView(Sheet.bone(this, 150, 14, 4));
+        words.addView(Sheet.bone(this, 110, 9, 3));
+        row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        return row;
+    }
+
+    /** Once a second while loading: move the progress on, and say why it's taking a while. */
+    private void onLoadingTick() {
+        if (!loading && skeletonBar == null) return;
+        long seconds = Math.max(0, (System.currentTimeMillis() - loadStartedAt) / 1000);
+        if (skeletonBar != null && skeletonBar.isAttachedToWindow()) {
+            // Eases towards the end but never claims to be done: a cold server takes ~30-60 s.
+            skeletonBar.setProgress((int) Math.min(950, 1000 * (1 - Math.exp(-seconds / 20.0))));
+            skeletonNote.setText(seconds < 3 ? "Opening your vault…"
+                    : seconds < 9 ? "Connecting to your vault…"
+                    : seconds < 45 ? "The server is waking up. It naps when nobody's using it, so the first open "
+                            + "after a quiet spell can take up to a minute."
+                    : "Still waking up. Almost there…");
+            skeletonTimer.setText(seconds < 3 ? "" : seconds + "S");
+        } else if (syncLine != null && syncLine.isAttachedToWindow() && syncState == SYNC_LOADING) {
+            syncLine.setText(syncText(seconds));
+        }
+        if (loading) {
+            handler.removeCallbacks(tick);
+            handler.postDelayed(tick, 1000);
+        }
+    }
+
+    private String syncText(long seconds) {
+        boolean copy = shownCopySavedAt > 0;
+        if (syncState == SYNC_FAILED) {
+            return (copy ? "OFFLINE · COPY FROM " + age(shownCopySavedAt) : "COULDN'T REFRESH") + " · TAP TO RETRY";
+        }
+        if (seconds < 5) return copy ? "● UPDATING… · COPY FROM " + age(shownCopySavedAt) : "● UPDATING…";
+        return "● WAKING THE SERVER · " + seconds + "S" + (copy ? " · SHOWING SAVED COPY" : "");
+    }
+
+    private static String age(long savedAt) {
+        long minutes = Math.max(0, (System.currentTimeMillis() - savedAt) / 60_000);
+        if (minutes < 1) return "JUST NOW";
+        if (minutes < 60) return minutes + " MIN AGO";
+        long hours = minutes / 60;
+        if (hours < 24) return hours + " H AGO";
+        return (hours / 24) + " D AGO";
+    }
+
+    /** Under the header while the shown vault isn't fresh from the server yet. */
+    private View syncStatus() {
+        boolean show = (syncState == SYNC_LOADING && announceSync) || syncState == SYNC_FAILED;
+        if (!show) {
+            syncLine = null;
+            return null;
+        }
+        long seconds = Math.max(0, (System.currentTimeMillis() - loadStartedAt) / 1000);
+        syncLine = Sheet.text(this, syncText(seconds), 10, syncState == SYNC_FAILED ? Sheet.SIGNAL : Sheet.MUTED,
+                Sheet.MONO);
+        syncLine.setLetterSpacing(0.1f);
+        syncLine.setSingleLine(true);
+        syncLine.setEllipsize(TextUtils.TruncateAt.END);
+        syncLine.setPadding(0, Sheet.px(this, 4), 0, Sheet.px(this, 4));
+        if (syncState == SYNC_FAILED) {
+            syncLine.setOnClickListener(v -> refresh());
+        } else {
+            Sheet.pulse(syncLine);
+        }
+        return syncLine;
     }
 
     // ── Vault ──────────────────────────────────────────────────────────────
 
     private void render() {
         int scrollY = screen.scroll.getScrollY();
+        skeletonBar = null;
+        skeletonNote = null;
+        skeletonTimer = null;
         screen.clear();
         screen.add(header(), 0);
+        View sync = syncStatus();
+        if (sync != null) screen.add(sync, 2);
 
         TextView headline = Sheet.text(this, recap.optString("headline", "Your vault"), 30, Sheet.TEXT, Sheet.HEAD);
         headline.setLineSpacing(0, 1.0f);
@@ -190,7 +437,7 @@ public final class MainActivity extends Activity {
         updateBadge.setVisibility(UpdateNotice.available(this) ? View.VISIBLE : View.GONE);
         bar.addView(updateBadge);
 
-        bar.addView(iconButton("↻", "Refresh", v -> load(false, false)));
+        bar.addView(iconButton("↻", "Refresh", v -> { if (notes != null) refresh(); }));
         TextView menu = iconButton("⋯", "Menu", null);
         menu.setOnClickListener(v -> showMenu(menu));
         bar.addView(menu);
@@ -326,7 +573,7 @@ public final class MainActivity extends Activity {
         row.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(this, 14), 0, 0));
         row.setOnClickListener(v -> NoteActivity.open(this, id));
         row.setOnLongClickListener(v -> {
-            NoteActivity.confirmDelete(this, client, id, Labels.title(note), () -> load(false, false));
+            NoteActivity.confirmDelete(this, client, id, Labels.title(note), this::refresh);
             return true;
         });
 
@@ -430,6 +677,9 @@ public final class MainActivity extends Activity {
 
     private void showSignedOut() {
         handler.removeCallbacks(poll);
+        handler.removeCallbacks(tick);
+        skeletonBar = null;
+        syncState = SYNC_IDLE;
         screen.clear();
         screen.add(Sheet.label(this, "ReelSharing", Sheet.TEXT), 0);
         TextView title = Sheet.text(this, "Your saved reels,\nremembered.", 40, Sheet.TEXT, Sheet.HEAD);
@@ -522,6 +772,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         handler.removeCallbacks(poll);
+        handler.removeCallbacks(tick);
         super.onDestroy();
     }
 }

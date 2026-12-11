@@ -1,5 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 14+ refuses to schedule a job that waits for a network (SaveJob)
+         unless the app can see network state: without this every share failed. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- "Saved to your vault" after a share; the save happens in the background. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -23,7 +26,10 @@
         <activity android:name=".ShareActivity" android:exported="true"
             android:theme="@style/Theme.ReelSharing.Overlay"
             android:configChanges="orientation|screenSize|keyboardHidden"
-            android:excludeFromRecents="true" android:launchMode="singleTop">
+            android:excludeFromRecents="true" android:launchMode="singleTop"
+            android:taskAffinity="">
+            <!-- taskAffinity="": the popup never joins (and brings up) the ReelSharing
+                 app's own screens. Closing it lands you back in the app you shared from. -->
             <intent-filter android:label="Save to ReelSharing" android:icon="@drawable/ic_share">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />

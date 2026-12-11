@@ -28,7 +28,7 @@ def _load_memory(user_id: str) -> dict | None:
 
 
 @router.get("/recap")
-async def recap(background_tasks: BackgroundTasks, authorization: str = Header(...), visit: bool = False):
+def recap(background_tasks: BackgroundTasks, authorization: str = Header(...), visit: bool = False):
     """
     visit=true  → the user just opened the app: start/continue a visit and record it.
     visit=false → re-read only (token refresh, a note finished processing). Reads must

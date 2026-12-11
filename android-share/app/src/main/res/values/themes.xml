@@ -6,6 +6,9 @@
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:backgroundDimEnabled">false</item>
+        <!-- No open/close animation: a share must not flash anything over your feed.
+             The sheets (sign-in, errors) are dialogs with their own animation. -->
+        <item name="android:windowAnimationStyle">@null</item>
         <item name="android:colorPrimary">#FF5A1F</item>
         <item name="android:colorPrimaryDark">#0E0E0C</item>
         <item name="android:colorAccent">#FF5A1F</item>

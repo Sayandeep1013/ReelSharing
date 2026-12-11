@@ -22,9 +22,14 @@ public final class UpdatedReceiver extends BroadcastReceiver {
 
     @Override public void onReceive(Context context, Intent intent) {
         if (!Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) return;
+        SyncJob.keepFresh(context);   // an update cancels scheduled jobs; put them back
+        if (MainActivity.visible) {   // the vault already reopened: a short note is enough
+            android.widget.Toast.makeText(context, "Updated to " + BuildConfig.VERSION_NAME,
+                    android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                 .putString(UPDATED_TO, BuildConfig.VERSION_NAME).apply();
-        SyncJob.keepFresh(context);   // an update cancels scheduled jobs; put them back
         notifyUpdated(context);
     }
 

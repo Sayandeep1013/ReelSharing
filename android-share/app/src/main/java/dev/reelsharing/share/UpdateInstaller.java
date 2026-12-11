@@ -23,7 +23,10 @@ final class UpdateInstaller {
                 PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(ReleasePolicy.PACKAGE);
         params.setSize(apk.length());
-        if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
+        // An app updating itself may skip Android's "Update?" dialog (API 31+, and
+        // UPDATE_PACKAGES_WITHOUT_USER_ACTION on 33+). Where Android still wants the user,
+        // InstallStatusActivity opens its prompt, as before.
+        if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
         int id = installer.createSession(params);
         boolean committed = false;
         try (PackageInstaller.Session session = installer.openSession(id)) {

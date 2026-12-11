@@ -4,6 +4,8 @@
          unless the app can see network state: without this every share failed. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Lets ReelSharing update itself without Android's extra "Update?" dialog (API 33+). -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- "Saved to your vault" after a share; the save happens in the background. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Keeps the vault on the phone fresh every few hours, also after a reboot (SyncJob). -->
@@ -64,6 +66,11 @@
             android:theme="@style/Theme.ReelSharing.Overlay"
             android:launchMode="singleTop" />
         <!-- Sends a shared link to the vault after the share popup has closed. -->
+        <receiver android:name=".UpdatedReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <service android:name=".SaveJob" android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".SyncJob" android:exported="false"

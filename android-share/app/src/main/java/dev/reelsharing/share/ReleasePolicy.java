@@ -10,7 +10,7 @@ final class ReleasePolicy {
     static final String PACKAGE = "dev.reelsharing.share";
     static final String ASSET = "ReelSharing-android.apk";
     static final long MAX_APK = 32L * 1024 * 1024;
-    static final long NOTICE_INTERVAL_MS = 24L * 60 * 60 * 1000;
+    static final long NOTICE_INTERVAL_MS = 6L * 60 * 60 * 1000;   // look for a new version every 6 hours
     static final long MAX_AGE_MS = 10L * 60 * 1000;
     private static final String PART = "(?:0|[1-9][0-9]{0,3})";
     private static final Pattern TAG = Pattern.compile("android-v(" + PART + "\\." + PART + "\\." + PART + ")-([1-9][0-9]{0,9})");

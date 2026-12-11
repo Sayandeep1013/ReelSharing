@@ -2,7 +2,7 @@
 
 The ReelSharing Android app: your vault in your pocket, plus **Save to ReelSharing** in Android's Share menu. It uses the same Google account, vault and processing server as the [web app](https://reel-sharing.vercel.app). It does not run an Instagram bot or read your DMs.
 
-**Current version: 0.7.1.** [Download the latest signed APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest).
+**Current version: 0.7.2.** [Download the latest signed APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest).
 
 ![Vault, a save, the share popup and delete](../screenshots/readme/android-overview.png)
 
@@ -60,7 +60,7 @@ adb shell am start -a android.intent.action.SEND -t text/plain \
 
 ## Signed updates
 
-For direct sideload distribution, the release-signed Android build can check for stable ReelSharing updates without opening a browser. Open the app, tap ⋯ and choose **Check for updates**. If a newer signed release is available, tap **Download and install**; you may first need to allow installations from ReelSharing in Android settings. Approve the install in Android's system prompt. The app checks the APK package, increasing version, SHA-256 and signing certificate before asking Android to install it.
+For direct sideload distribution, the release-signed app updates itself without a browser or the Play Store. It looks for a newer stable GitHub release when you open it (at most every 6 hours). When it finds one, the vault shows **"ReelSharing X is ready · Update now"**. One tap downloads it, checks the APK package, increasing version, SHA-256 and signing certificate, and installs it. On Android 12+ the app replaces itself without Android's extra "Update?" dialog, then reopens on the new version, or shows a "ReelSharing updated" notification if Android blocks the reopen. The first time, Android may ask you once to allow installs from ReelSharing. On older Android, or the first update after an install by adb or a browser, Android may still show its own confirmation. You can also check by hand: ⋯ → **Check for updates**.
 
 Opening the main app checks quietly for a newer stable release at most daily. When one is found, an orange **UPDATE** badge appears next to the app's name and the menu item reads **Update available**. It does not interrupt shares, open a prompt, download, or install anything until you choose the button.
 

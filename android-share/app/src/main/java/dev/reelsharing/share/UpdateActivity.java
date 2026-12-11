@@ -14,6 +14,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class UpdateActivity extends Activity {
+    /** Opened from the vault's "Update now": install as soon as the check confirms it. */
+    static final String EXTRA_NOW = "dev.reelsharing.share.update_now";
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private ReleaseUpdates.Candidate candidate;
     private boolean awaitingPermission;
@@ -40,13 +42,17 @@ public final class UpdateActivity extends Activity {
                     running = false;
                     candidate = result;
                     if (result == null) {
-                        show("No newer stable Android release", "You're on version " + BuildConfig.VERSION_NAME + ".");
+                        show("You're up to date", "You have the newest version, " + BuildConfig.VERSION_NAME + ".");
+                        return;
+                    }
+                    if (getIntent().getBooleanExtra(EXTRA_NOW, false)) {
+                        requestInstall();
                         return;
                     }
                     display(new Sheet(this).sticker("Fresh drop", Sheet.SIGNAL)
                             .title("ReelSharing " + result.tag.version + " is here")
-                            .message("Download the signed update from ReelSharing's GitHub release. "
-                                    + "Android will ask before installing it.")
+                            .message("It downloads and installs right here. ReelSharing closes for a moment and "
+                                    + "opens again on the new version. Your saves stay as they are.")
                             .primary("Download and install", this::requestInstall)
                             .secondary("Not now", this::finish));
                 });
@@ -99,7 +105,7 @@ public final class UpdateActivity extends Activity {
     }
 
     private void download(ReleaseUpdates.Candidate update) {
-        progress("Downloading and verifying the signed update…");
+        progress("Downloading " + update.tag.version + "…");
         IO.execute(() -> {
             File apk = null;
             try {
@@ -109,7 +115,7 @@ public final class UpdateActivity extends Activity {
                     throw new ReleaseUpdates.UpdateError("That update check expired. Check for updates again.");
                 }
                 UpdateInstaller.prepare(getApplicationContext(), apk, update.tag.code);
-                ui(() -> show("Update sent to Android", "Approve the installation in Android's confirmation dialog."));
+                ui(() -> progress("Installing " + update.tag.version + "… ReelSharing reopens by itself."));
             } catch (Exception error) {
                 ui(() -> retry("Update wasn't installed", error.getMessage(), this::check));
             } finally {

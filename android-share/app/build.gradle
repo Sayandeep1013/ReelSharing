@@ -14,8 +14,8 @@ android {
         applicationId 'dev.reelsharing.share'
         minSdk 23
         targetSdk 35
-        versionCode 14
-        versionName '0.7.1'
+        versionCode 15
+        versionName '0.7.2'
         buildConfigField 'String', 'SUPABASE_URL', configString('REELSHARING_SUPABASE_URL')
         buildConfigField 'String', 'SUPABASE_KEY', configString('REELSHARING_SUPABASE_KEY')
         buildConfigField 'String', 'API_URL', configString('REELSHARING_API_URL')

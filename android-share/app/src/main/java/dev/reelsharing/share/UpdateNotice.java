@@ -10,6 +10,7 @@ final class UpdateNotice {
     private static final String ATTEMPTED = "lastAttempt";
     private static final String FOUND_AT = "foundAt";
     private static final String VERSION = "version";
+    private static final String NAME = "name";
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
 
     private static SharedPreferences prefs(Context context) {
@@ -33,14 +34,20 @@ final class UpdateNotice {
             try {
                 ReleaseUpdates.Candidate found = ReleaseUpdates.check(BuildConfig.VERSION_CODE);
                 SharedPreferences.Editor save = data.edit();
-                if (found == null) save.remove(VERSION).remove(FOUND_AT);
-                else save.putInt(VERSION, found.tag.code).putLong(FOUND_AT, System.currentTimeMillis());
+                if (found == null) save.remove(VERSION).remove(NAME).remove(FOUND_AT);
+                else save.putInt(VERSION, found.tag.code).putString(NAME, found.tag.version)
+                        .putLong(FOUND_AT, System.currentTimeMillis());
                 save.apply();
                 completed.run();
             } catch (Exception ignored) {
                 // The launcher stays usable offline and never interrupts a share.
             }
         });
+    }
+
+    /** "0.7.3", or "" when the check didn't record a name. */
+    static String availableName(Context context) {
+        return available(context) ? prefs(context).getString(NAME, "") : "";
     }
 
     private UpdateNotice() {}

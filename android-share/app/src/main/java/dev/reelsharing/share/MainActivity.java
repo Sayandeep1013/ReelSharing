@@ -6,6 +6,9 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -93,8 +96,12 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** The vault is on screen: UpdatedReceiver says "Updated" here instead of a notification. */
+    static volatile boolean visible;
+
     @Override protected void onResume() {
         super.onResume();
+        visible = true;
         String updatedTo = UpdatedReceiver.takeUpdatedTo(this);
         if (updatedTo != null) Toast.makeText(this, "Updated to " + updatedTo, Toast.LENGTH_SHORT).show();
         if (!ReelClient.configured()) return;
@@ -113,6 +120,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        visible = false;
         handler.removeCallbacks(poll);
         super.onPause();
     }
@@ -223,6 +231,13 @@ public final class MainActivity extends Activity {
                     syncState = SYNC_FAILED;
                     announceSync = false;
                     render();
+                    if (internet()) {
+                        // The phone is online, so the free server is asleep: catch up by itself
+                        // once it's awake, here if the vault is still open, else in the background.
+                        SyncJob.follow(getApplicationContext());
+                        handler.removeCallbacks(catchUp);
+                        handler.postDelayed(catchUp, 25_000);
+                    }
                 });
             }
         });
@@ -367,12 +382,28 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private final Runnable catchUp = () -> {
+        if (visible && syncState == SYNC_FAILED && !loading) load(false, false);
+    };
+
+    /** Is the phone itself online? Then a failed sync means the server is still waking. */
+    private boolean internet() {
+        try {
+            ConnectivityManager manager = getSystemService(ConnectivityManager.class);
+            Network network = manager == null ? null : manager.getActiveNetwork();
+            NetworkCapabilities caps = network == null ? null : manager.getNetworkCapabilities(network);
+            return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     private String syncText(long seconds) {
         if (syncState == SYNC_FAILED) {
             Vault vault = Vault.get(this);
             long at = vault.syncedAt();
             int waiting = vault.pending();
-            return "OFFLINE · " + (at > 0 ? "UPDATED " + age(at) : "NOT UPDATED YET")
+            return (internet() ? "SERVER WAKING · " : "OFFLINE · ") + (at > 0 ? "UPDATED " + age(at) : "NOT UPDATED YET")
                     + (waiting > 0 ? " · " + waiting + (waiting == 1 ? " CHANGE" : " CHANGES") + " WAITING" : "")
                     + " · TAP TO RETRY";
         }
@@ -808,6 +839,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        handler.removeCallbacks(catchUp);
         handler.removeCallbacks(poll);
         handler.removeCallbacks(tick);
         Dialogs.closeAll(this);

@@ -80,7 +80,8 @@ tick a to-do ──► POST /notes/{id}/actions/{a} ──► wait ──► red
   "deleted": ["note-id", "..."],
   "cursor":  "opaque string to send next time",
   "more":    false,
-  "memory":  {"previous_visit_at": "…", "last_seen_at": "…"}
+  "memory":  {"previous_visit_at": "…", "last_seen_at": "…"},
+  "collections": [ {"id", "name", "emoji", "description", "source", "created_at", "updated_at", "count"} ]
 }
 ```
 
@@ -95,8 +96,15 @@ tick a to-do ──► POST /notes/{id}/actions/{a} ──► wait ──► red
   review_questions, resources, intent, next_actions, user_state, open_count,
   last_opened_at, remind_at, evidence, metadata, ai_keys, created_at,
   updated_at, note_tags(tag, source), note_frames(frame_index,
-  timestamp_seconds, public_url, description)`. The transcript isn't
+  timestamp_seconds, public_url, description),
+  note_collections(collection_id)`. The transcript isn't
   included because of its size. The website still shows it.
+* `collections` is the user's whole list, the same as `GET /collections`, on
+  every page; the phone replaces its copy with it (docs/collections.md).
+  Adding a save to a collection or taking it out moves the save's
+  `updated_at`; a rename doesn't touch saves.
+* `visit=true` also starts the one-time background pass that files saves
+  without a collection (own keys only).
 
 ### `POST /sync/ops`
 
@@ -115,6 +123,13 @@ tick a to-do ──► POST /notes/{id}/actions/{a} ──► wait ──► red
 | `action_delete` | `{action_id}` | the same as `DELETE /actions/{a}` |
 | `delete` | – | the same as `DELETE /notes/{id}` |
 | `retry` | – | the same as `POST /notes/{id}/retry` |
+| `collection_add` | `{collection_id, name?}` | adds the save by id; an unknown id with a name is found or made by name (with that id when free) |
+| `collection_remove` | `{collection_id}` | takes the save out of the collection |
+| `collection_create` | `{collection_id, name, emoji?}` | makes it with the phone's id; a same-named one already there is `applied` and nothing more is made |
+| `collection_rename` | `{collection_id, name}` | a clash with another collection's name is `rejected` |
+| `collection_delete` | `{collection_id}` | the saves in it stay |
+
+The last three ignore `note_id` (send `""`). An unknown collection is `gone`.
 
 Response:
 

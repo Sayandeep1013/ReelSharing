@@ -198,15 +198,221 @@ final class Vault {
         change("retry", noteId, new JSONObject());
     }
 
+    // ── Collections (docs/collections.md) ─────────────────────────────────
+
+    /** Every collection with its number of saves, the biggest first. */
+    JSONArray collections() {
+        JSONArray list = storedCollections();
+        java.util.Map<String, Integer> counts = new java.util.HashMap<>();
+        JSONArray all = notes();
+        for (int i = 0; i < all.length(); i++) {
+            for (String id : collectionIds(all.optJSONObject(i))) {
+                Integer n = counts.get(id);
+                counts.put(id, n == null ? 1 : n + 1);
+            }
+        }
+        List<JSONObject> sorted = new ArrayList<>();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject c = list.optJSONObject(i);
+            if (c == null) continue;
+            Integer n = counts.get(c.optString("id"));
+            try {
+                c.put("count", n == null ? 0 : n);
+            } catch (JSONException ignored) { }
+            sorted.add(c);
+        }
+        java.util.Collections.sort(sorted, (a, b) -> a.optInt("count") != b.optInt("count")
+                ? b.optInt("count") - a.optInt("count")
+                : a.optString("name").compareToIgnoreCase(b.optString("name")));
+        JSONArray out = new JSONArray();
+        for (JSONObject c : sorted) out.put(c);
+        return out;
+    }
+
+    JSONObject collection(String id) {
+        JSONArray list = storedCollections();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject c = list.optJSONObject(i);
+            if (c != null && id.equals(c.optString("id"))) return c;
+        }
+        return null;
+    }
+
+    /** Saves in one collection, newest first. */
+    JSONArray notesIn(String collectionId) {
+        JSONArray all = notes();
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject note = all.optJSONObject(i);
+            if (note != null && collectionIds(note).contains(collectionId)) out.put(note);
+        }
+        return out;
+    }
+
+    static List<String> collectionIds(JSONObject note) {
+        List<String> ids = new ArrayList<>();
+        JSONArray links = note == null ? null : note.optJSONArray("note_collections");
+        for (int i = 0; links != null && i < links.length(); i++) {
+            JSONObject link = links.optJSONObject(i);
+            String id = link == null ? "" : link.optString("collection_id");
+            if (!id.isEmpty() && !ids.contains(id)) ids.add(id);
+        }
+        return ids;
+    }
+
+    /** The id of the collection called {@code name}, made on the phone if there is none yet. */
+    String createCollection(String name) {
+        String clean = cleanName(name);
+        JSONObject existing = byName(clean);
+        if (existing != null) return existing.optString("id");
+        String id = UUID.randomUUID().toString();
+        change("collection_create", "", put(put(new JSONObject(), "collection_id", id), "name", clean));
+        return id;
+    }
+
+    void addToCollection(String noteId, String collectionId) {
+        JSONObject c = collection(collectionId);
+        change("collection_add", noteId, put(put(new JSONObject(), "collection_id", collectionId),
+                "name", c == null ? "" : c.optString("name")));
+    }
+
+    void removeFromCollection(String noteId, String collectionId) {
+        change("collection_remove", noteId, put(new JSONObject(), "collection_id", collectionId));
+    }
+
+    /** False when another collection already has that name. */
+    boolean renameCollection(String collectionId, String name) {
+        String clean = cleanName(name);
+        JSONObject other = byName(clean);
+        if (other != null && !collectionId.equals(other.optString("id"))) return false;
+        change("collection_rename", "", put(put(new JSONObject(), "collection_id", collectionId), "name", clean));
+        return true;
+    }
+
+    /** The collection goes; its saves stay. */
+    void deleteCollection(String collectionId) {
+        change("collection_delete", "", put(new JSONObject(), "collection_id", collectionId));
+    }
+
+    /** Saves that share collections, tags or a category with this one: worked out on the phone. */
+    JSONArray related(String noteId, int limit) {
+        JSONObject note = note(noteId);
+        JSONArray out = new JSONArray();
+        if (note == null) return out;
+        List<String> collections = collectionIds(note);
+        List<String> tags = tags(note);
+        String category = note.optString("category", "");
+        List<JSONObject> scored = new ArrayList<>();
+        JSONArray all = notes();
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject other = all.optJSONObject(i);
+            if (other == null || noteId.equals(other.optString("id")) || !"done".equals(other.optString("status"))) continue;
+            int score = 0;
+            for (String c : collectionIds(other)) if (collections.contains(c)) score += 4;
+            for (String t : tags(other)) if (tags.contains(t)) score += 1;
+            if (!category.isEmpty() && !"null".equals(category) && category.equals(other.optString("category"))) score += 1;
+            if (score >= 2) {
+                try {
+                    scored.add(new JSONObject(other.toString()).put("_score", score));
+                } catch (JSONException ignored) { }
+            }
+        }
+        java.util.Collections.sort(scored, (a, b) -> b.optInt("_score") - a.optInt("_score"));
+        for (int i = 0; i < scored.size() && i < limit; i++) out.put(scored.get(i));
+        return out;
+    }
+
+    private static List<String> tags(JSONObject note) {
+        List<String> out = new ArrayList<>();
+        JSONArray tags = note.optJSONArray("note_tags");
+        for (int i = 0; tags != null && i < tags.length(); i++) {
+            JSONObject tag = tags.optJSONObject(i);
+            if (tag != null) out.add(tag.optString("tag").toLowerCase(Locale.ROOT));
+        }
+        return out;
+    }
+
+    static String cleanName(String name) {
+        String clean = name == null ? "" : name.trim().replaceAll("\\s+", " ").replaceAll("^[\"'#]+|[\"']+$", "");
+        if (!clean.isEmpty() && clean.equals(clean.toLowerCase(Locale.ROOT))) {
+            clean = clean.substring(0, 1).toUpperCase(Locale.ROOT) + clean.substring(1);
+        }
+        return clean.length() > 40 ? clean.substring(0, 40).trim() : clean;
+    }
+
+    /** "Recipe", "recipes " and "Recipes" are one collection (the server matches the same way). */
+    static boolean sameName(String a, String b) {
+        return nameKey(a).equals(nameKey(b));
+    }
+
+    private static String nameKey(String name) {
+        String key = cleanName(name).toLowerCase(Locale.ROOT);
+        if (key.endsWith("es") && key.length() > 4) return key.substring(0, key.length() - 2);
+        if (key.endsWith("s") && key.length() > 3) return key.substring(0, key.length() - 1);
+        return key;
+    }
+
+    private JSONObject byName(String name) {
+        JSONArray list = storedCollections();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject c = list.optJSONObject(i);
+            if (c != null && sameName(name, c.optString("name"))) return c;
+        }
+        return null;
+    }
+
+    private JSONArray storedCollections() {
+        String raw = meta("collections");
+        if (raw == null) return new JSONArray();
+        try {
+            return new JSONArray(raw);
+        } catch (JSONException e) {
+            return new JSONArray();
+        }
+    }
+
+    /** A collection-level change (create, rename, delete) on the phone's list. */
+    private static JSONArray applyToCollections(JSONArray list, String type, JSONObject args) throws JSONException {
+        String id = args.optString("collection_id");
+        JSONArray out = new JSONArray();
+        boolean found = false;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject c = list.optJSONObject(i);
+            if (c == null) continue;
+            if (id.equals(c.optString("id"))) {
+                found = true;
+                if ("collection_delete".equals(type)) continue;
+                if ("collection_rename".equals(type)) c.put("name", args.optString("name"));
+            }
+            out.put(c);
+        }
+        if ("collection_create".equals(type) && !found) {
+            out.put(new JSONObject().put("id", id).put("name", args.optString("name"))
+                    .put("emoji", JSONObject.NULL).put("source", "user"));
+        }
+        return out;
+    }
+
     private void change(String type, String noteId, JSONObject args) {
         SQLiteDatabase db = helper.getWritableDatabase();
         db.beginTransaction();
         try {
-            JSONObject note = note(noteId);
-            if (note != null) {
-                JSONObject next = apply(note, type, args);
-                if (next == null) db.delete("notes", "id = ?", new String[]{noteId});
-                else store(db, next);
+            if (noteId.isEmpty()) {
+                // A change to a collection itself: update the list, and drop a deleted one from its saves.
+                try {
+                    putMeta(db, "collections", applyToCollections(storedCollections(), type, args).toString());
+                } catch (JSONException ignored) { }
+                if ("collection_delete".equals(type)) {
+                    JSONArray members = notesIn(args.optString("collection_id"));
+                    for (int i = 0; i < members.length(); i++) store(db, apply(members.optJSONObject(i), type, args));
+                }
+            } else {
+                JSONObject note = note(noteId);
+                if (note != null) {
+                    JSONObject next = apply(note, type, args);
+                    if (next == null) db.delete("notes", "id = ?", new String[]{noteId});
+                    else store(db, next);
+                }
             }
             ContentValues op = new ContentValues();
             op.put("op_id", UUID.randomUUID().toString());
@@ -282,6 +488,29 @@ final class Vault {
                 }
                 case "delete":
                     return null;
+                case "collection_add": {
+                    String id = args.optString("collection_id");
+                    if (Vault.collectionIds(note).contains(id)) return note;
+                    JSONArray links = note.optJSONArray("note_collections");
+                    if (links == null) {
+                        links = new JSONArray();
+                        note.put("note_collections", links);
+                    }
+                    links.put(new JSONObject().put("collection_id", id));
+                    return note;
+                }
+                case "collection_remove":
+                case "collection_delete": {
+                    JSONArray links = note.optJSONArray("note_collections");
+                    JSONArray kept = new JSONArray();
+                    for (int i = 0; links != null && i < links.length(); i++) {
+                        JSONObject link = links.optJSONObject(i);
+                        if (link != null && !args.optString("collection_id").equals(link.optString("collection_id"))) {
+                            kept.put(link);
+                        }
+                    }
+                    return note.put("note_collections", kept);
+                }
                 case "retry":
                     if (!"failed".equals(note.optString("status"))) return note;
                     return note.put("status", "pending").put("status_message", "Queued for retry...")
@@ -367,6 +596,15 @@ final class Vault {
                     }
                     adoptServerVisit(page.optJSONObject("memory"));
                 }
+                JSONArray collections = page.optJSONArray("collections");
+                if (collections != null) {
+                    for (String[] op : ops("SELECT op_id, type, note_id, args, at FROM outbox WHERE note_id = '' ORDER BY seq", null)) {
+                        try {
+                            collections = applyToCollections(collections, op[1], new JSONObject(op[3]));
+                        } catch (JSONException ignored) { }
+                    }
+                    putMeta(db, "collections", collections.toString());
+                }
                 JSONArray rows = page.optJSONArray("notes");
                 for (int i = 0; rows != null && i < rows.length(); i++) {
                     JSONObject row = rows.optJSONObject(i);
@@ -417,7 +655,7 @@ final class Vault {
         long created = Times.parse(note.optString("created_at", null));
         row.put("created_at", created < 0 ? System.currentTimeMillis() : created);
         row.put("updated_at", note.optString("updated_at", ""));
-        row.put("search", searchText(note));
+        row.put("search", searchFor(note));
         row.put("json", note.toString());
         db.insertWithOnConflict("notes", null, row, SQLiteDatabase.CONFLICT_REPLACE);
     }
@@ -443,6 +681,16 @@ final class Vault {
         return words.toString().toLowerCase(Locale.ROOT);
     }
 
+    /** Search also finds saves by the name of a collection they're in. */
+    private String searchFor(JSONObject note) {
+        StringBuilder words = new StringBuilder(searchText(note));
+        for (String id : collectionIds(note)) {
+            JSONObject c = collection(id);
+            if (c != null) words.append(' ').append(c.optString("name").toLowerCase(Locale.ROOT));
+        }
+        return words.toString();
+    }
+
     /** Wipe everything: sign-out, or another account signed in. */
     void clear() {
         synchronized (SYNC) {
@@ -466,7 +714,8 @@ final class Vault {
     }
 
     private List<String[]> waitingFor(String noteId) {
-        return ops("SELECT op_id, type, note_id, args, at FROM outbox WHERE note_id = ? ORDER BY seq",
+        return ops("SELECT op_id, type, note_id, args, at FROM outbox"
+                + " WHERE note_id = ? OR (note_id = '' AND type = 'collection_delete') ORDER BY seq",
                 new String[]{noteId});
     }
 
@@ -514,7 +763,10 @@ final class Vault {
     }
 
     private void putMeta(String key, String value) {
-        SQLiteDatabase db = helper.getWritableDatabase();
+        putMeta(helper.getWritableDatabase(), key, value);
+    }
+
+    private static void putMeta(SQLiteDatabase db, String key, String value) {
         if (value == null) {
             db.delete("meta", "key = ?", new String[]{key});
             return;

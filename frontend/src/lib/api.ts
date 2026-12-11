@@ -1,4 +1,6 @@
-import type { AiAccount, NextAction, ProcessResponse, Recap, RelatedNote, UserState } from "@/types";
+import type {
+  AiAccount, Collection, CollectionCommandResult, NextAction, ProcessResponse, Recap, RelatedNote, UserState,
+} from "@/types";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
@@ -17,10 +19,44 @@ async function authFetch(
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    // FastAPI validation errors put a list in `detail`; only show sentences.
-    throw new Error((typeof err.detail === "string" && err.detail) || "API error");
+    throw new ApiError(res.status, err);
   }
   return res.json();
+}
+
+/**
+ * A failed API call. `message` is a sentence that can be shown to the user; `code` is a
+ * machine-readable reason (e.g. "needs_ai_key") when the server sent one, either as
+ * `detail.code` or a top-level `code`; `detail` is the raw `detail` for callers that need
+ * more (a 409 on POST /collections carries the existing collection in `detail.collection`).
+ */
+export class ApiError extends Error {
+  status: number;
+  code: string | null;
+  detail: unknown;
+
+  constructor(status: number, body: unknown) {
+    const b = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+    const detail = b.detail;
+    const d = (typeof detail === "object" && detail !== null && !Array.isArray(detail)
+      ? detail : {}) as Record<string, unknown>;
+    // FastAPI validation errors put a list in `detail`; only show sentences.
+    const message = (typeof detail === "string" && detail)
+      || (typeof d.message === "string" && d.message)
+      || (typeof d.detail === "string" && d.detail)
+      || (typeof b.message === "string" && b.message)
+      || "API error";
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = (typeof d.code === "string" && d.code) || (typeof b.code === "string" && b.code) || null;
+    this.detail = detail;
+  }
+}
+
+/** True when the call failed because the user has to add their own AI (Groq) key. */
+export function needsAiKey(err: unknown): boolean {
+  return err instanceof ApiError && (err.code === "needs_ai_key" || err.status === 402);
 }
 
 export async function pingServer() {
@@ -160,4 +196,59 @@ export async function deleteAction(token: string, noteId: string, actionId: stri
 
 export async function fetchRelated(token: string, noteId: string): Promise<{ notes: RelatedNote[] }> {
   return authFetch(`/notes/${noteId}/related`, token);
+}
+
+// ── Living collections (docs/collections.md) ────────────────────────────────
+export async function fetchCollections(token: string): Promise<{ collections: Collection[] }> {
+  return authFetch("/collections", token);
+}
+
+type CollectionFields = { name?: string; emoji?: string | null; description?: string | null };
+
+/** 409 when a same-named collection exists: the ApiError's `detail.collection` is that one. */
+export async function createCollection(
+  token: string,
+  fields: CollectionFields & { name: string }
+): Promise<Collection> {
+  return authFetch("/collections", token, { method: "POST", body: JSON.stringify(fields) });
+}
+
+/** 409 on a name clash. */
+export async function updateCollection(token: string, collectionId: string, fields: CollectionFields): Promise<Collection> {
+  return authFetch(`/collections/${encodeURIComponent(collectionId)}`, token, {
+    method: "PATCH",
+    body: JSON.stringify(fields),
+  });
+}
+
+/** Deletes the collection only; the saves in it stay. */
+export async function deleteCollection(token: string, collectionId: string): Promise<{ deleted: boolean }> {
+  return authFetch(`/collections/${encodeURIComponent(collectionId)}`, token, { method: "DELETE" });
+}
+
+/** Add by id, or by name (the server creates the collection when it doesn't exist yet). */
+export async function addNoteToCollection(
+  token: string,
+  noteId: string,
+  target: { collection_id: string } | { name: string }
+): Promise<{ collection_ids: string[] }> {
+  return authFetch(`/notes/${noteId}/collections`, token, { method: "POST", body: JSON.stringify(target) });
+}
+
+export async function removeNoteFromCollection(
+  token: string,
+  noteId: string,
+  collectionId: string
+): Promise<{ collection_ids: string[] }> {
+  return authFetch(`/notes/${noteId}/collections/${encodeURIComponent(collectionId)}`, token, { method: "DELETE" });
+}
+
+/** Plain-words reorganizing. Needs the user's own Groq key: see needsAiKey(). */
+export async function runCollectionCommand(token: string, text: string): Promise<CollectionCommandResult> {
+  return authFetch("/collections/command", token, { method: "POST", body: JSON.stringify({ text }) });
+}
+
+/** Starts the background pass that files saves without a collection. */
+export async function organizeCollections(token: string): Promise<{ queued: number }> {
+  return authFetch("/collections/organize", token, { method: "POST" });
 }

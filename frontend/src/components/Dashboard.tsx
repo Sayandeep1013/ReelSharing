@@ -5,13 +5,14 @@ import { User } from "@supabase/supabase-js";
 import { toast } from "sonner";
 import Link from "next/link";
 import { Brain, Search, LogOut, Plus, X, Sparkles, KeyRound } from "lucide-react";
-import { fetchNotes, fetchRecap, semanticSearch, pingServer, fetchAiKeys } from "@/lib/api";
+import { fetchNotes, fetchNote, fetchRecap, semanticSearch, pingServer, fetchAiKeys, fetchCollections } from "@/lib/api";
 import { useAccessToken } from "@/lib/use-access-token";
 import { matchesState, type StateFilter } from "@/lib/memory";
-import { AiMode, Note, ProcessResponse, Recap } from "@/types";
+import { AiMode, Collection, Note, ProcessResponse, Recap } from "@/types";
 import NoteCard from "./NoteCard";
 import SubmitVideo from "./SubmitVideo";
 import MemoryPanel from "./MemoryPanel";
+import CollectionsBar from "./CollectionsBar";
 
 import { CATEGORIES, CONTENT_TYPES, getContentDetails, sortNotes, type SortOrder } from "@/lib/content-details";
 
@@ -36,6 +37,10 @@ export default function Dashboard({ user }: Props) {
   const [ai, setAi] = useState<{ mode: AiMode; left: number } | null>(null);
   const aiLoaded = useRef(false);
   const [wordSearch, setWordSearch] = useState(false);
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const [collectionsLoaded, setCollectionsLoaded] = useState(false);
+  const [collectionsFailed, setCollectionsFailed] = useState(false);
+  const [selectedCollection, setSelectedCollection] = useState("");
 
   useEffect(() => { pingServer(); }, []);
 
@@ -61,6 +66,29 @@ export default function Dashboard({ user }: Props) {
   }, [token]);
 
   useEffect(() => { loadRecap(); }, [loadRecap]);
+
+  const loadCollections = useCallback(async () => {
+    if (!token) return;
+    try {
+      const data = await fetchCollections(token);
+      setCollections(Array.isArray(data.collections) ? data.collections : []);
+      setCollectionsLoaded(true);
+      setCollectionsFailed(false);
+    } catch {
+      // The vault still works without collections. A failed first load hides the bar;
+      // a failed reload keeps the list we have.
+      setCollectionsFailed(true);
+    }
+  }, [token]);
+
+  useEffect(() => { loadCollections(); }, [loadCollections]);
+
+  // A collection that was deleted or merged away can't stay selected.
+  useEffect(() => {
+    if (selectedCollection && collectionsLoaded && !collections.some((c) => c.id === selectedCollection)) {
+      setSelectedCollection("");
+    }
+  }, [collections, collectionsLoaded, selectedCollection]);
 
   const loadNotes = useCallback(async () => {
     if (!token) return;
@@ -102,7 +130,7 @@ export default function Dashboard({ user }: Props) {
         const created = payload.new as Note;
         statusById.current.set(created.id, created.status);
         setNotes((prev) => prev.some((n) => n.id === created.id)
-          ? prev : [{ ...created, note_tags: [], note_frames: [] }, ...prev]);
+          ? prev : [{ ...created, note_tags: [], note_frames: [], note_collections: [] }, ...prev]);
         toast(`New save: ${created.original_url ?? "video"}`);
       })
       .on("postgres_changes", {
@@ -111,17 +139,27 @@ export default function Dashboard({ user }: Props) {
         const updated = payload.new as Note;
         const before = statusById.current.get(updated.id);
         statusById.current.set(updated.id, updated.status);
-        // Realtime rows don't include joined tags/frames; keep the ones we have.
+        // Realtime rows don't include joined tags/frames/collections; keep the ones we have.
         setNotes((prev) => prev.map((n) => (n.id === updated.id
-          ? { ...n, ...updated, note_tags: n.note_tags, note_frames: n.note_frames } : n)));
+          ? { ...n, ...updated, note_tags: n.note_tags, note_frames: n.note_frames, note_collections: n.note_collections }
+          : n)));
         // Toast only on a status change, not when a note is opened or a to-do is ticked.
         if (before === updated.status) return;
-        if (updated.status === "done") { toast.success(`"${updated.title}" is ready!`); loadRecap(); }
+        if (updated.status === "done") {
+          toast.success(`"${updated.title}" is ready!`);
+          loadRecap();
+          // Processing just filed it into 1-2 collections: pick those up, and the new counts.
+          loadCollections();
+          fetchNote(token, updated.id)
+            .then((full: Note) => setNotes((prev) => prev.map((n) => (n.id === updated.id
+              ? { ...n, note_collections: full.note_collections ?? n.note_collections } : n))))
+            .catch(() => {});
+        }
         else if (updated.status === "failed") toast.error(`Processing failed for "${updated.title}"`);
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [token, user.id, supabase, loadRecap]);
+  }, [token, user.id, supabase, loadRecap, loadCollections]);
 
   async function signOut() {
     await supabase.auth.signOut();
@@ -138,12 +176,15 @@ export default function Dashboard({ user }: Props) {
   const filteredNotes = notes.filter((note) =>
     matchesState(note, stateFilter)
     && (!selectedCategory || note.category === selectedCategory)
+    && (!selectedCollection || (note.note_collections ?? []).some((c) => c.collection_id === selectedCollection))
     && (!contentType || (contentType === "unstructured"
       ? getContentDetails(note.metadata) === null
       : getContentDetails(note.metadata)?.type === contentType)));
   const visibleNotes = sortNotes(filteredNotes, sortOrder);
   // Notes exist but none are visible → it's the filters (e.g. "Active" hides finished saves), not an empty vault.
-  const hasFilters = Boolean(searchQuery || selectedCategory || contentType) || notes.length > 0;
+  const hasFilters = Boolean(searchQuery || selectedCategory || contentType || selectedCollection) || notes.length > 0;
+  const collectionsById = new Map(collections.map((c) => [c.id, c] as const));
+  const hasSaves = (recap?.totals.ready ?? 0) > 0 || notes.some((n) => n.status === "done");
   const avatarUrl = user.user_metadata?.avatar_url;
   const name = user.user_metadata?.name || user.email;
 
@@ -299,6 +340,21 @@ export default function Dashboard({ user }: Props) {
           </p>
         )}
 
+        {token && !(collectionsFailed && !collectionsLoaded) && (collections.length > 0 || hasSaves) && (
+          <CollectionsBar
+            token={token}
+            collections={collections}
+            loaded={collectionsLoaded}
+            selectedId={selectedCollection}
+            onSelect={setSelectedCollection}
+            onCollectionsChange={setCollections}
+            reloadCollections={loadCollections}
+            reloadNotes={loadNotes}
+            hasSaves={hasSaves}
+            aiMode={ai?.mode ?? null}
+          />
+        )}
+
         {/* Notes grid */}
         {loading ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -332,7 +388,7 @@ export default function Dashboard({ user }: Props) {
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             {visibleNotes.map((note) => (
-              <NoteCard key={note.id} note={note} />
+              <NoteCard key={note.id} note={note} collectionsById={collectionsById} />
             ))}
           </div>
         )}

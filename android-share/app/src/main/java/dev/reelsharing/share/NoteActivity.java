@@ -234,6 +234,9 @@ public final class NoteActivity extends Activity {
         screen.add(Sheet.text(this, Labels.title(note), 30, Sheet.TEXT, Sheet.HEAD), 6);
         View badges = badges();
         if (badges != null) screen.add(badges, 12);
+        if ("done".equals(note.optString("status"))) {
+            screen.add(CollectionViews.onNote(this, noteId, note, this::reloadLocal), 14);
+        }
 
         String status = note.optString("status");
         if (Labels.inProgress(status)) {
@@ -347,6 +350,7 @@ public final class NoteActivity extends Activity {
         }
 
         addTodos();
+        DetailBlocks.add(this, screen, note);
 
         JSONArray points = note.optJSONArray("key_points");
         if (points != null && points.length() > 0) {
@@ -361,6 +365,8 @@ public final class NoteActivity extends Activity {
             }
             screen.add(list, 12);
         }
+
+        addRelated();
 
         screen.add(Sheet.label(this, "Do something with it", Sheet.TEXT), 32);
         String original = note.optString("original_url", "");
@@ -380,6 +386,20 @@ public final class NoteActivity extends Activity {
         web.setOnClickListener(v -> Tabs.open(this, ReelClient.WEB + "/note/" + noteId));
         screen.add(web, 14);
         screen.add(deleteLink(), 6);
+    }
+
+    /** Saves that share collections or tags with this one, worked out on the phone. */
+    private void addRelated() {
+        JSONArray related = Vault.get(this).related(noteId, 3);
+        if (related.length() == 0) return;
+        screen.add(Sheet.label(this, "Related saves", Sheet.TEXT), 30);
+        LinearLayout list = Sheet.column(this, 10);
+        java.util.Map<String, String> names = SaveRows.names(Vault.get(this));
+        for (int i = 0; i < related.length(); i++) {
+            JSONObject other = related.optJSONObject(i);
+            if (other != null) list.addView(SaveRows.row(this, other, names, this::reloadLocal));
+        }
+        screen.add(list, 12);
     }
 
     private void addTodos() {

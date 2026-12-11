@@ -60,7 +60,8 @@ def _details_match(note: dict, query: str) -> bool:
 _COMPACT_COLUMNS = (
     "id, title, platform, original_url, thumbnail_url, duration_seconds, status, status_message, "
     "error_message, error_code, category, summary, intent, next_actions, user_state, open_count, remind_at, "
-    "evidence, created_at, note_tags(tag, source), note_frames(frame_index, public_url)"
+    "evidence, created_at, note_tags(tag, source), note_frames(frame_index, public_url), "
+    "note_collections(collection_id)"
 )
 
 
@@ -77,7 +78,8 @@ def list_notes(
 
     # compact=true: just what a list row needs (the phone app), no transcripts or details.
     columns = _COMPACT_COLUMNS if compact else (
-        "*, note_tags(tag, source), note_frames(frame_index, timestamp_seconds, public_url, description)")
+        "*, note_tags(tag, source), note_frames(frame_index, timestamp_seconds, public_url, description), "
+        "note_collections(collection_id)")
     query = (
         supabase.table("notes")
         .select(columns)
@@ -145,7 +147,7 @@ async def semantic_search(
     note_ids = list({row["note_id"] for row in result.data})
     notes_result = (
         supabase.table("notes")
-        .select("id, title, category, summary, status, platform, status_message, thumbnail_url, duration_seconds, metadata, created_at, note_tags(tag), note_frames(frame_index, timestamp_seconds, public_url)")
+        .select("id, title, category, summary, status, platform, status_message, thumbnail_url, duration_seconds, metadata, created_at, note_tags(tag), note_frames(frame_index, timestamp_seconds, public_url), note_collections(collection_id)")
         .eq("user_id", user_id)
         .in_("id", note_ids)
         .execute()
@@ -162,7 +164,8 @@ def get_note(note_id: str, authorization: str = Header(...)):
 
     result = (
         supabase.table("notes")
-        .select("*, note_tags(tag, source), note_frames(frame_index, timestamp_seconds, public_url, description, ocr_text)")
+        .select("*, note_tags(tag, source), note_frames(frame_index, timestamp_seconds, public_url, description, ocr_text), "
+                "note_collections(collection_id)")
         .eq("id", note_id)
         .eq("user_id", user_id)
         .single()

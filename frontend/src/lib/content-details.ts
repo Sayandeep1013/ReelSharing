@@ -7,7 +7,8 @@ export const CATEGORIES = [
 
 export const CONTENT_TYPES = {
   recipe: "Recipe", massage: "Massage", gaming: "Gaming",
-  tutorial: "Tutorial", general: "General",
+  tutorial: "Tutorial", travel: "Travel", product: "Product",
+  ideas: "Ideas", general: "General",
 } as const;
 export type ContentType = keyof typeof CONTENT_TYPES;
 export type SortOrder = "default" | "newest" | "oldest" | "shortest" | "longest";
@@ -20,7 +21,21 @@ const FIELD_LABELS: Record<string, string> = {
   game: "Game", mode_or_map: "Mode or map", strategy: "Strategy",
   settings: "Settings", mistakes: "Mistakes to avoid", tools: "Tools",
   prerequisites: "Prerequisites", pitfalls: "Pitfalls", practical_details: "Practical details",
+  places: "Places", tips: "Tips", best_time: "Best time to go", costs: "Costs",
+  products: "Products", where_to_buy: "Where to buy", prices: "Prices", alternatives: "Alternatives",
+  ideas: "Ideas", facts: "Facts", explore_next: "Explore next",
 };
+
+const PLACE_SEPARATOR = " — ";
+
+/**
+ * Google Maps search link for a travel `places` item ("Name — area — why it's worth it"):
+ * searches the text before the second " — " (name and area), the same as the phone.
+ */
+export function placeMapsUrl(text: string): string | null {
+  const query = text.split(PLACE_SEPARATOR).slice(0, 2).join(PLACE_SEPARATOR).trim();
+  return query ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}` : null;
+}
 
 export function getContentDetails(metadata?: Record<string, unknown>) {
   const raw = metadata?.reelsharing_content_v1;

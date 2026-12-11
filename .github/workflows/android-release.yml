@@ -2,7 +2,9 @@ name: Sign and publish Android release
 
 on:
   push:
-    tags: ['android-v*']
+    # Release candidates (android-v<name>-<code>-rc<n>) are signed for testing by
+    # android-candidate.yml and never published.
+    tags: ['android-v*', '!android-v*-rc*']
 
 permissions: {}
 

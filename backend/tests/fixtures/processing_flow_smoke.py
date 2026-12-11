@@ -135,6 +135,9 @@ class Query:
                     row.setdefault("source", "ai"); row.setdefault("emoji", None); row.setdefault("description", None)
                     row.setdefault("created_at", self.db.tick()); row.setdefault("updated_at", row["created_at"])
                 if self.name == "note_collections":
+                    if (not any(c["id"] == row["collection_id"] for c in self.db.tables["collections"])
+                            or not any(n["id"] == row["note_id"] for n in self.db.tables["notes"])):
+                        raise ValueError("insert on note_collections violates foreign key constraint")
                     row.setdefault("added_by", "ai"); row.setdefault("created_at", self.db.tick())
                 inserted.append(row)
                 if self.name == "notes":
@@ -161,6 +164,11 @@ class Query:
                         "deleted_at": self.db.tick()}, on_conflict="user_id,note_id").execute()
             return NS(data=copy.deepcopy(rows))
         if self.operation == "update":
+            if self.name == "collections" and "name" in self.args:  # uq_collections_user_name on a rename
+                for row in rows:
+                    key = (row["user_id"], self.args["name"].strip().lower())
+                    if any(old is not row and (old["user_id"], old["name"].strip().lower()) == key for old in table):
+                        raise ValueError("duplicate key value violates unique constraint")
             for row in rows:
                 row.update(copy.deepcopy(self.args))
                 if self.name in ("notes", "collections"):
@@ -603,8 +611,8 @@ class ReelEndToEnd(unittest.TestCase):
                                    params={"url": "https://www.instagram.com/reel/fixture-col/"}).json()["note_id"]
             row = self.client.get(f"/notes/{nid}", headers=self.headers).json()
             self.assertEqual(row["status"], "done", row.get("error_message"))
-            self.assertIn('"collections": ["1-2 short names (1-3 words)"]', prompts[0])
-            self.assertIn("The user already has these collections: Recipe. Reuse one when it fits.", prompts[0])
+            self.assertIn('"collections": ["1-2 theme names (1-3 words) for shelves this save belongs on"]', prompts[0])
+            self.assertIn("The user already has these collections: Recipe. Reuse one whenever the save fits its theme", prompts[0])
             names = {c["id"]: c["name"] for c in self.db.tables["collections"]}
             # "recipes " reuses "Recipe"; "apple desserts" is new, and made by the AI.
             self.assertEqual(sorted(names.values()), ["Apple desserts", "Recipe"])
@@ -1066,6 +1074,160 @@ class LivingCollections(unittest.TestCase):
         self.assertTrue(page["more"])
         self.assertEqual([c["name"] for c in page["collections"]], ["Goa 2027"])  # on every page
         self.assertEqual([c["name"] for c in self.pull(page["cursor"], limit=1)["collections"]], ["Goa 2027"])
+
+    def test_sync_points_later_ops_at_the_collection_a_create_was_merged_into(self):
+        a, b = self.add_note(), self.add_note()
+        web = self.client.post("/collections", headers=self.headers, json={"name": "goa trips"}).json()
+        phone = str(uuid.uuid4())  # made offline on the phone, which hadn't seen "Goa trips" yet
+        response = self.push(
+            self.op("collection_create", collection_id=phone, name="Goa trip", emoji="🌴"),
+            self.op("collection_add", a, collection_id=phone, name="Goa trip"),
+            self.op("collection_rename", collection_id=phone, name="Goa 2027"),
+            self.op("collection_add", b, collection_id=phone, name="Goa trip"),
+            self.op("collection_remove", b, collection_id=phone),
+            self.op("collection_delete", collection_id=phone),
+        )
+        results = response["results"]
+        self.assertEqual([r["outcome"] for r in results], ["applied"] * 5 + ["gone"])
+        self.assertEqual([r.get("collection_id") for r in results], [web["id"]] * 5 + [None])
+        # The phone deleted its own new collection, not the website's one it was merged into.
+        self.assertEqual(results[5]["detail"], sync.MERGED_DELETE)
+        self.assertEqual(self.names(), ["Goa 2027"])
+        self.assertEqual((self.links(a), self.links(b)), ([web["id"]], []))
+        self.assertEqual({n["id"]: n["note_collections"] for n in response["notes"]},
+                         {a: [{"collection_id": web["id"]}], b: []})
+
+    def test_a_create_sent_again_still_names_the_servers_collection(self):
+        a, c = self.add_note(), self.add_note()
+        web = self.client.post("/collections", headers=self.headers, json={"name": "Goa trips"}).json()
+        phone = str(uuid.uuid4())
+        batch = [self.op("collection_create", collection_id=phone, name="goa trip"),
+                 self.op("collection_add", a, collection_id=phone, name="goa trip")]
+        first = self.push(*batch)["results"]
+        again = self.push(*batch)["results"]  # the first answer was lost
+        self.assertEqual([(r["outcome"], r["collection_id"]) for r in first], [("applied", web["id"])] * 2)
+        self.assertEqual([(r["outcome"], r["collection_id"]) for r in again], [("duplicate", web["id"])] * 2)
+        # The phone has moved its waiting ops to the server's id.
+        later = self.push(self.op("collection_add", c, collection_id=web["id"], name="Goa trip"))["results"]
+        self.assertEqual((later[0]["outcome"], later[0]["collection_id"]), ("applied", web["id"]))
+        self.assertEqual(self.names(), ["Goa trips"])
+        # An op still holding the phone's id in a later batch (a phone without this fix) is gone, never misapplied.
+        self.assertEqual(self.push(self.op("collection_delete", collection_id=phone))["results"][0]["outcome"], "gone")
+        self.assertEqual(self.names(), ["Goa trips"])
+
+    def test_a_phone_id_taken_by_another_user_gets_a_new_id(self):
+        a = self.add_note()
+        taken = str(uuid.uuid4())
+        self.db.table("collections").insert({"id": taken, "user_id": "u2", "name": "Secret"}).execute()
+        results = self.push(self.op("collection_create", collection_id=taken, name="Goa"),
+                            self.op("collection_add", a, collection_id=taken, name="Goa"),
+                            self.op("collection_rename", collection_id=taken, name="Goa 2027"))["results"]
+        self.assertEqual([r["outcome"] for r in results], ["applied"] * 3)
+        mine = next(c for c in self.db.tables["collections"] if c["user_id"] == "u1")
+        self.assertNotEqual(mine["id"], taken)
+        self.assertEqual({r["collection_id"] for r in results}, {mine["id"]})
+        self.assertEqual((mine["name"], self.links(a)), ("Goa 2027", [mine["id"]]))
+        self.assertEqual(next(c for c in self.db.tables["collections"] if c["id"] == taken)["name"], "Secret")
+
+    def test_two_devices_making_the_same_name_meet_in_one_collection(self):
+        first, second = str(uuid.uuid4()), str(uuid.uuid4())
+        self.push(self.op("collection_create", collection_id=first, name="Goa trip"))
+        pasta = self.client.post("/collections", headers=self.headers, json={"name": "Pasta"}).json()
+        real, calls = collections.rows, []
+
+        def stale(user_id):  # the other device's request read the list before the first insert
+            calls.append(user_id)
+            return [] if len(calls) == 1 else real(user_id)
+
+        with patch.object(collections, "rows", stale):
+            made = self.client.post("/sync/ops", headers=self.headers, json={"ops": [
+                self.op("collection_create", collection_id=second, name="goa trip")]})
+        self.assertEqual(made.status_code, 200)  # the unique index is caught: no 503 loop
+        self.assertEqual(made.json()["results"][0], {"id": made.json()["results"][0]["id"], "outcome": "applied",
+                                                     "collection_id": first})
+        calls.clear()
+        with patch.object(collections, "rows", stale):
+            renamed = self.client.post("/sync/ops", headers=self.headers, json={"ops": [
+                self.op("collection_rename", collection_id=pasta["id"], name="Goa trip")]})
+        self.assertEqual(renamed.status_code, 200)
+        self.assertEqual(renamed.json()["results"][0]["outcome"], "rejected")
+        self.assertEqual(self.names(), ["Goa trip", "Pasta"])
+
+    def test_an_op_that_always_fails_is_rejected_instead_of_blocking_the_outbox(self):
+        a = self.add_note()
+        goa = self.client.post("/collections", headers=self.headers, json={"name": "Goa trip"}).json()
+        with patch.object(collections_routes.store, "link", side_effect=RuntimeError("bad row")) as link:
+            r = self.client.post("/sync/ops", headers=self.headers, json={"ops": [
+                self.op("collection_add", a, collection_id=goa["id"]), self.op("opened", a)]})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([(x["outcome"], x.get("detail")) for x in r.json()["results"]],
+                         [("rejected", sync.FAILED_TWICE), ("applied", None)])
+        self.assertEqual(link.call_count, 2)  # tried twice while the database answered
+        self.assertEqual(r.json()["notes"][0]["note_collections"], [])  # the phone's row is put right
+        # The database itself is down: 503, and the phone sends the batch again later.
+        with patch.object(collections_routes.store, "link", side_effect=RuntimeError("down")), \
+                patch.object(sync, "_database_ok", return_value=False):
+            down = self.client.post("/sync/ops", headers=self.headers, json={"ops": [
+                self.op("collection_add", a, collection_id=goa["id"])]})
+        self.assertEqual(down.status_code, 503)
+
+    def test_offline_ops_against_collections_changed_on_the_website(self):
+        a, b = self.add_note(), self.add_note()
+        goa = self.client.post("/collections", headers=self.headers, json={"name": "Goa trip"}).json()
+        pasta = self.client.post("/collections", headers=self.headers, json={"name": "Pasta"}).json()
+        self.client.post(f"/notes/{a}/collections", headers=self.headers, json={"collection_id": goa["id"]})
+        # Meanwhile on the website: Goa trip deleted, Pasta renamed, Beach made.
+        self.client.delete(f"/collections/{goa['id']}", headers=self.headers)
+        self.client.patch(f"/collections/{pasta['id']}", headers=self.headers, json={"name": "Dinners"})
+        self.client.post("/collections", headers=self.headers, json={"name": "Beach"})
+        response = self.push(
+            self.op("collection_remove", a, collection_id=goa["id"]),       # its collection is gone
+            self.op("collection_rename", collection_id=goa["id"], name="Goa 2027"),
+            self.op("collection_delete", collection_id=goa["id"]),          # already deleted
+            self.op("collection_rename", collection_id=pasta["id"], name="beaches"),  # now clashes with Beach
+            self.op("collection_add", b, collection_id=goa["id"], name="Goa trip"),   # an add brings it back
+        )
+        self.assertEqual([r["outcome"] for r in response["results"]], ["gone", "gone", "gone", "rejected", "applied"])
+        self.assertEqual(response["results"][4]["collection_id"], goa["id"])
+        self.assertEqual(self.names(), ["Beach", "Dinners", "Goa trip"])
+        self.assertEqual((self.links(a), self.links(b)), ([], [goa["id"]]))
+        self.assertEqual({n["id"]: n["note_collections"] for n in response["notes"]},
+                         {a: [], b: [{"collection_id": goa["id"]}]})
+
+    def test_offline_create_past_the_limit_is_undone_on_the_phone(self):
+        a = self.add_note()
+        for i in range(collections.MAX_COLLECTIONS):
+            self.db.table("collections").insert({"user_id": "u1", "name": f"Shelf {i}"}).execute()
+        phone = str(uuid.uuid4())
+        response = self.push(self.op("collection_create", collection_id=phone, name="Brand new"),
+                             self.op("collection_add", a, collection_id=phone, name="Brand new"),
+                             self.op("collection_add", a, collection_id=str(uuid.uuid4()), name="shelf 7"))
+        self.assertEqual([r["outcome"] for r in response["results"]], ["rejected", "rejected", "applied"])
+        shelf = next(c["id"] for c in self.db.tables["collections"] if c["name"] == "Shelf 7")
+        self.assertEqual(response["notes"][0]["note_collections"], [{"collection_id": shelf}])  # no phantom link
+        self.assertEqual(response["results"][2]["collection_id"], shelf)
+
+    def test_names_lose_control_characters(self):
+        phone = str(uuid.uuid4())
+        ops = [self.op("collection_create", collection_id=phone, name="goa\x00 trip\ud800", emoji="\U0001F334\x00"),
+               self.op("collection_create", collection_id=str(uuid.uuid4()), name="\x00\x07")]
+        r = self.client.post("/sync/ops", headers={**self.headers, "Content-Type": "application/json"},
+                             content=json.dumps({"ops": ops}))  # escaped: a lone surrogate is valid JSON
+        self.assertEqual(r.status_code, 200, r.text)
+        results = r.json()["results"]
+        self.assertEqual([r["outcome"] for r in results], ["applied", "rejected"])
+        made = next(c for c in self.db.tables["collections"] if c["id"] == phone)
+        self.assertEqual((made["name"], made["emoji"]), ("Goa trip", "\U0001F334"))
+
+    def test_filing_skips_a_collection_deleted_meanwhile(self):
+        nid = self.add_note()
+        goa, _ = collections.find_or_create("u1", "Goa trip")
+        known = collections.rows("u1")  # a backfill read the list...
+        self.db.table("collections").delete().eq("id", goa["id"]).execute()  # ...then the phone deleted it
+        self.assertEqual(collections.assign("u1", nid, ["Goa trip"], existing=known), [])
+        self.assertEqual(collections.assign("u1", nid, ["goa trips"], existing=known), [])  # not made again
+        pasta = collections.assign("u1", nid, ["Goa trip", "Pasta"], existing=known)
+        self.assertEqual((self.names(), self.links(nid)), (["Pasta"], pasta))
 
 if __name__ == "__main__":
     from socket import socket

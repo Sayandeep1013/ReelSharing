@@ -87,7 +87,7 @@ export interface Note {
   // Bring your own AI key
   error_code?: string | null;
   ai_keys?: "own" | "free" | null;
-  // Living collections. Optional: realtime rows and semantic search results don't carry it.
+  // Living collections. Optional: realtime rows don't carry it.
   note_collections?: NoteCollectionRef[];
 }
 
@@ -120,6 +120,8 @@ export interface CollectionChange {
 export interface CollectionCommandResult {
   reply: string;
   changes: CollectionChange[];
+  /** What the server left out, one short phrase each ("no collection called “X”"). */
+  skipped?: string[];
   collections: Collection[];
 }
 

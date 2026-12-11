@@ -60,9 +60,19 @@ tick a to-do ──► POST /notes/{id}/actions/{a} ──► wait ──► red
 6. **Failures:**
    * The server says an operation can't apply, because the save was deleted
      elsewhere (`gone`) or the request was invalid (`rejected`). The operation
-     is dropped and the next pull corrects the row.
+     is dropped. The push answer carries the server's row of every save the
+     batch touched, and the phone stores it, so a change that didn't happen
+     (a link to a collection the server refused, say) is undone at once. A
+     delta pull alone wouldn't do it: the save didn't change on the server.
    * Network or 5xx errors keep the operation queued. `SyncJob` (JobScheduler,
      needs network) tries again when a connection is back.
+   * An operation that fails the same way every time must not block the
+     outbox. The server answers 503 only while the database is unreachable.
+     An operation that throws while the database answers gets one more try
+     and is then `rejected` ("This change couldn't be saved.").
+   * A batch the server refuses as a whole (a 4xx other than 401, 403, 408,
+     429) is dropped, and the phone forgets its cursor, so the next pull
+     downloads everything and undoes those changes on screen.
 7. **Visit memory** ("since your last visit") follows the server's rule: a
    gap of 30 minutes or more starts a new visit. It's kept on the phone, so
    it works offline. Calling `/sync/changes?visit=true` moves the server's
@@ -125,7 +135,7 @@ tick a to-do ──► POST /notes/{id}/actions/{a} ──► wait ──► red
 | `retry` | – | the same as `POST /notes/{id}/retry` |
 | `collection_add` | `{collection_id, name?}` | adds the save by id; an unknown id with a name is found or made by name (with that id when free) |
 | `collection_remove` | `{collection_id}` | takes the save out of the collection |
-| `collection_create` | `{collection_id, name, emoji?}` | makes it with the phone's id; a same-named one already there is `applied` and nothing more is made |
+| `collection_create` | `{collection_id, name, emoji?, description?}` | makes it with the phone's id; a same-named one already there is `applied` and nothing more is made |
 | `collection_rename` | `{collection_id, name}` | a clash with another collection's name is `rejected` |
 | `collection_delete` | `{collection_id}` | the saves in it stay |
 
@@ -134,12 +144,39 @@ The last three ignore `note_id` (send `""`). An unknown collection is `gone`.
 Response:
 
 ```json
-{"results": [{"id": "…", "outcome": "applied|duplicate|gone|rejected", "detail": "…"}],
+{"results": [{"id": "…", "outcome": "applied|duplicate|gone|rejected", "detail": "…",
+              "collection_id": "…"}],
  "notes":   [ {...the current server row of every save an operation touched...} ]}
 ```
 
 Up to 50 operations per request. They are applied in order. One operation
 failing doesn't stop the ones after it.
+
+### Collection ids the server replaced
+
+A collection made offline may end up under another id on the server: the
+server merged it into a same-named one ("Goa trip" made on the phone, "goa
+trips" made on the website meanwhile), or the phone's id was already taken.
+So:
+
+* Every collection op that reached a collection answers with
+  `collection_id`, that collection's id on the server. A create or add that
+  is sent again (`duplicate`) still gets it, worked out from its id or name.
+* Within one batch the server remembers phone id → server id and points the
+  later ops of the batch (add, remove, rename) at the server's collection. A
+  `collection_delete` of the phone's id is `gone` instead ("It was merged
+  into a same-named collection on the server, which stays."): the phone
+  deleted the collection it had just made, not the existing one.
+* The phone, on a `collection_id` that isn't the id it sent, moves to the
+  server's id in one transaction: waiting ops are rewritten (a waiting delete
+  of the phone's id is dropped, as above), the list entry is renamed to or
+  merged with the server's, the saves' links are moved, and the old id is
+  kept as an alias, so a screen still holding it finds the collection.
+* An op that still holds the phone's id in a later batch (a phone without
+  this, or after a lost alias) finds nothing and is `gone`; it is never
+  applied to another collection.
+* Older phones ignore `collection_id`; older servers don't send it, and the
+  phone then changes nothing.
 
 ## Code map
 
@@ -150,5 +187,6 @@ failing doesn't stop the ones after it.
 | `backend/routes/notes.py` | Each per-note change is a plain function, called by both the REST routes and `/sync/ops` |
 | `android-share/.../VaultDb.java` | SQLite schema, notes, outbox and meta |
 | `android-share/.../Vault.java` | Reads, local changes, rebase, push and pull |
+| `android-share/.../CollectionRules.java` | Collection names (the server's rules, ported), list and link changes, following a replaced id; no Android, unit-tested on the JVM (`app/src/test/.../CollectionRulesTest.java`) |
 | `android-share/.../Recap.java` | The home recap, built on the phone (a port of `services/memory.build_recap`) |
 | `android-share/.../SyncJob.java` | Uploads waiting changes when a network is available |

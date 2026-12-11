@@ -5,8 +5,11 @@ import { User } from "@supabase/supabase-js";
 import { toast } from "sonner";
 import Link from "next/link";
 import { Brain, Search, LogOut, Plus, X, Sparkles, KeyRound } from "lucide-react";
-import { fetchNotes, fetchNote, fetchRecap, semanticSearch, pingServer, fetchAiKeys, fetchCollections } from "@/lib/api";
+import {
+  fetchNotes, fetchNote, fetchRecap, semanticSearch, pingServer, fetchAiKeys, fetchCollections, errorMessage,
+} from "@/lib/api";
 import { useAccessToken } from "@/lib/use-access-token";
+import { noteCollectionIds } from "@/lib/collections";
 import { matchesState, type StateFilter } from "@/lib/memory";
 import { AiMode, Collection, Note, ProcessResponse, Recap } from "@/types";
 import NoteCard from "./NoteCard";
@@ -19,6 +22,13 @@ import { CATEGORIES, CONTENT_TYPES, getContentDetails, sortNotes, type SortOrder
 interface Props {
   user: User;
 }
+
+// Coming back to the tab refetches collections and notes, at most this often: the phone,
+// the AI pipeline or another tab may have changed them meanwhile.
+const FOCUS_REFRESH_MS = 30_000;
+// Realtime rows don't carry collections. A burst of updates (a collection deleted on the
+// phone touches every save in it) becomes one refetch after this wait.
+const REALTIME_REFRESH_MS = 2_500;
 
 export default function Dashboard({ user }: Props) {
   const { token, supabase } = useAccessToken();
@@ -67,21 +77,32 @@ export default function Dashboard({ user }: Props) {
 
   useEffect(() => { loadRecap(); }, [loadRecap]);
 
+  // Each fetch takes a number; a reply that is no longer the newest is dropped, so a slow
+  // older response can't overwrite a newer one (or a local rename/delete).
+  const collectionsSeq = useRef(0);
   const loadCollections = useCallback(async () => {
     if (!token) return;
+    const seq = ++collectionsSeq.current;
     try {
       const data = await fetchCollections(token);
+      if (seq !== collectionsSeq.current) return;
       setCollections(Array.isArray(data.collections) ? data.collections : []);
       setCollectionsLoaded(true);
       setCollectionsFailed(false);
     } catch {
       // The vault still works without collections. A failed first load hides the bar;
       // a failed reload keeps the list we have.
-      setCollectionsFailed(true);
+      if (seq === collectionsSeq.current) setCollectionsFailed(true);
     }
   }, [token]);
 
   useEffect(() => { loadCollections(); }, [loadCollections]);
+
+  /** A local change (rename, delete, the command box's list) wins over fetches already on the way. */
+  const changeCollections = useCallback((update: (prev: Collection[]) => Collection[]) => {
+    collectionsSeq.current++;
+    setCollections(update);
+  }, []);
 
   // A collection that was deleted or merged away can't stay selected.
   useEffect(() => {
@@ -90,34 +111,87 @@ export default function Dashboard({ user }: Props) {
     }
   }, [collections, collectionsLoaded, selectedCollection]);
 
-  const loadNotes = useCallback(async () => {
+  // Same idea as collectionsSeq: typing a search fires a fetch per keystroke, and only the
+  // newest reply may land.
+  const notesSeq = useRef(0);
+  /** quiet: a background refresh. No skeleton, and no error toast (the list we have stays). */
+  const loadNotes = useCallback(async (quiet = false) => {
     if (!token) return;
-    setLoading(true);
+    const seq = ++notesSeq.current;
+    if (!quiet) setLoading(true);
     try {
-      let data;
-      if (searchQuery && searchMode === "semantic") {
-        data = await semanticSearch(token, searchQuery);
-        setWordSearch(data.mode === "text");
-      } else {
-        setWordSearch(false);
-        data = await fetchNotes(token, {
+      const semantic = Boolean(searchQuery && searchMode === "semantic");
+      const data = semantic
+        ? await semanticSearch(token, searchQuery)
+        : await fetchNotes(token, {
           search: searchQuery || undefined,
           category: selectedCategory || undefined,
         });
-      }
-      const loaded: Note[] = data.notes ?? [];
+      if (seq !== notesSeq.current) return;
+      setWordSearch(semantic && data.mode === "text");
+      const loaded: Note[] = Array.isArray(data.notes) ? data.notes : [];
       loaded.forEach((n) => statusById.current.set(n.id, n.status));
       setNotes(loaded);
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to load notes");
+      if (seq === notesSeq.current && !quiet) toast.error(errorMessage(err, "Failed to load notes"));
     } finally {
-      setLoading(false);
+      if (seq === notesSeq.current) setLoading(false);
     }
   }, [token, searchQuery, searchMode, selectedCategory]);
 
   useEffect(() => {
     if (token) loadNotes();
   }, [loadNotes, token]);
+
+  // Stable refreshers for timers and listeners that outlive a render: they always call the
+  // newest loaders, so a refresh scheduled before the user typed a search uses that search.
+  const loaders = useRef({ loadCollections, loadNotes });
+  useEffect(() => { loaders.current = { loadCollections, loadNotes }; }, [loadCollections, loadNotes]);
+  const refreshCollections = useCallback(() => { loaders.current.loadCollections(); }, []);
+  const refreshNotes = useCallback(() => { loaders.current.loadNotes(true); }, []);
+
+  const lastRefresh = useRef(0);
+  const refreshTimer = useRef<number | null>(null);
+  const refreshSoon = useCallback(() => {
+    if (refreshTimer.current !== null) return;
+    refreshTimer.current = window.setTimeout(() => {
+      refreshTimer.current = null;
+      lastRefresh.current = Date.now();
+      refreshCollections();
+      refreshNotes();
+    }, REALTIME_REFRESH_MS);
+  }, [refreshCollections, refreshNotes]);
+  useEffect(() => () => { if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current); }, []);
+
+  // Back on the tab after a while: pick up what changed elsewhere (realtime may have dropped
+  // while the tab slept, and renames don't touch saves at all).
+  useEffect(() => {
+    lastRefresh.current = Date.now();
+    function onVisible() {
+      if (document.visibilityState !== "visible" || Date.now() - lastRefresh.current < FOCUS_REFRESH_MS) return;
+      lastRefresh.current = Date.now();
+      refreshCollections();
+      refreshNotes();
+    }
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [refreshCollections, refreshNotes]);
+
+  // A save filed into a collection this page hasn't seen (made by the pipeline, the phone or
+  // another tab): fetch the list once for it, rather than showing nothing forever.
+  const unknownAsked = useRef(new Set<string>());
+  useEffect(() => {
+    if (!collectionsLoaded) return;
+    const known = new Set(collections.map((c) => c.id));
+    const unknown = notes.flatMap(noteCollectionIds).filter((id) => !known.has(id) && !unknownAsked.current.has(id));
+    if (unknown.length === 0) return;
+    unknown.forEach((id) => unknownAsked.current.add(id));
+    refreshCollections();
+  }, [notes, collections, collectionsLoaded, refreshCollections]);
 
   useEffect(() => {
     if (!token) return;
@@ -143,13 +217,19 @@ export default function Dashboard({ user }: Props) {
         setNotes((prev) => prev.map((n) => (n.id === updated.id
           ? { ...n, ...updated, note_tags: n.note_tags, note_frames: n.note_frames, note_collections: n.note_collections }
           : n)));
-        // Toast only on a status change, not when a note is opened or a to-do is ticked.
-        if (before === updated.status) return;
+        // Toast only on a status change, not when a note is opened or a to-do is ticked. A
+        // finished save changing otherwise may be a collection change (the phone, the AI
+        // backfill, a command): its collections aren't in the row, so refetch soon. A save we
+        // never loaded (outside the current search) has no "before": no toast for it either.
+        if (before === undefined || before === updated.status) {
+          if (updated.status === "done") refreshSoon();
+          return;
+        }
         if (updated.status === "done") {
           toast.success(`"${updated.title}" is ready!`);
           loadRecap();
           // Processing just filed it into 1-2 collections: pick those up, and the new counts.
-          loadCollections();
+          refreshCollections();
           fetchNote(token, updated.id)
             .then((full: Note) => setNotes((prev) => prev.map((n) => (n.id === updated.id
               ? { ...n, note_collections: full.note_collections ?? n.note_collections } : n))))
@@ -159,7 +239,7 @@ export default function Dashboard({ user }: Props) {
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [token, user.id, supabase, loadRecap, loadCollections]);
+  }, [token, user.id, supabase, loadRecap, refreshCollections, refreshSoon]);
 
   async function signOut() {
     await supabase.auth.signOut();
@@ -347,9 +427,9 @@ export default function Dashboard({ user }: Props) {
             loaded={collectionsLoaded}
             selectedId={selectedCollection}
             onSelect={setSelectedCollection}
-            onCollectionsChange={setCollections}
-            reloadCollections={loadCollections}
-            reloadNotes={loadNotes}
+            onCollectionsChange={changeCollections}
+            reloadCollections={refreshCollections}
+            reloadNotes={refreshNotes}
             hasSaves={hasSaves}
             aiMode={ai?.mode ?? null}
           />

@@ -1,4 +1,4 @@
-import type { Collection, CollectionChange, Note } from "@/types";
+import type { Collection, CollectionChange, CollectionCommandResult, Note } from "@/types";
 
 /** "🏖 Goa trip", or just the name when there is no emoji. */
 export function collectionLabel(c: Pick<Collection, "name" | "emoji">) {
@@ -57,4 +57,22 @@ export function describeChange(change: CollectionChange): string {
     default:
       return `${String(change.op)}: “${name}”`;
   }
+}
+
+const SKIPPED_SUFFIX = " Skipped: ";
+
+/**
+ * The command box's result, cleaned up: changes that look like changes, the skipped list,
+ * and the reply without the "Skipped: …" sentence the server appends (the list shows it).
+ */
+export function commandResult(res: Partial<CollectionCommandResult> | null | undefined) {
+  const r: Partial<CollectionCommandResult> = res ?? {};
+  const changes = (Array.isArray(r.changes) ? r.changes : []).filter((c: unknown): c is CollectionChange =>
+    typeof c === "object" && c !== null && typeof (c as { op?: unknown }).op === "string");
+  const skipped = (Array.isArray(r.skipped) ? r.skipped : []).filter((s: unknown): s is string =>
+    typeof s === "string" && s.trim() !== "");
+  let reply = typeof r.reply === "string" ? r.reply.trim() : "";
+  const cut = reply.lastIndexOf(SKIPPED_SUFFIX);
+  if (skipped.length > 0 && cut >= 0) reply = reply.slice(0, cut).trim();
+  return { reply, changes, skipped };
 }

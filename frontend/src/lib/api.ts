@@ -59,6 +59,26 @@ export function needsAiKey(err: unknown): boolean {
   return err instanceof ApiError && (err.code === "needs_ai_key" || err.status === 402);
 }
 
+export type AiKeyProblem = "needs_ai_key" | "ai_key_rejected" | "ai_key_limited";
+
+/**
+ * Why an AI call was refused (a 402): no own key yet, or the key was rejected or hit its limit.
+ * null when the error isn't about the AI key.
+ */
+export function aiKeyProblem(err: unknown): AiKeyProblem | null {
+  if (!(err instanceof ApiError)) return null;
+  if (err.code === "ai_key_rejected" || err.code === "ai_key_limited") return err.code;
+  return err.code === "needs_ai_key" || err.status === 402 ? "needs_ai_key" : null;
+}
+
+/** A sentence for a failed call: the server's own message, or a plain one when the network failed. */
+export function errorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) return err.message === "API error" ? fallback : err.message;
+  // fetch() rejects with a TypeError ("Failed to fetch") when the server can't be reached.
+  if (err instanceof TypeError) return "Couldn’t reach the server. Check your connection and try again.";
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
 export async function pingServer() {
   try {
     await fetch(`${API_URL}/health`, { signal: AbortSignal.timeout(10000) });
@@ -226,11 +246,15 @@ export async function deleteCollection(token: string, collectionId: string): Pro
   return authFetch(`/collections/${encodeURIComponent(collectionId)}`, token, { method: "DELETE" });
 }
 
-/** Add by id, or by name (the server creates the collection when it doesn't exist yet). */
+/**
+ * Add by id, or by name (the server creates the collection when it doesn't exist yet, or
+ * merges the name into a same-named one). With both, the name is the fallback when the id
+ * is gone (deleted or merged elsewhere). Read the result's collection_ids, not the request.
+ */
 export async function addNoteToCollection(
   token: string,
   noteId: string,
-  target: { collection_id: string } | { name: string }
+  target: { collection_id: string; name?: string } | { name: string }
 ): Promise<{ collection_ids: string[] }> {
   return authFetch(`/notes/${noteId}/collections`, token, { method: "POST", body: JSON.stringify(target) });
 }
@@ -243,7 +267,7 @@ export async function removeNoteFromCollection(
   return authFetch(`/notes/${noteId}/collections/${encodeURIComponent(collectionId)}`, token, { method: "DELETE" });
 }
 
-/** Plain-words reorganizing. Needs the user's own Groq key: see needsAiKey(). */
+/** Plain-words reorganizing. Needs the user's own Groq key: see aiKeyProblem(). */
 export async function runCollectionCommand(token: string, text: string): Promise<CollectionCommandResult> {
   return authFetch("/collections/command", token, { method: "POST", body: JSON.stringify({ text }) });
 }

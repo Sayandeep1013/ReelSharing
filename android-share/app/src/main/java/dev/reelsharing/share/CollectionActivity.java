@@ -1,9 +1,11 @@
 package dev.reelsharing.share;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
+import android.text.InputFilter;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
@@ -16,48 +18,90 @@ import org.json.JSONObject;
 
 import java.util.Map;
 
-/** One collection: its saves, newest first. Reads only from the phone's vault. */
+/**
+ * One collection: its saves, newest first. Reads only from the phone's vault, and
+ * redraws whenever it comes back to the front, so a rename, delete or merge made
+ * elsewhere (another screen, the website, a sync) shows up.
+ */
 public final class CollectionActivity extends Activity {
     private static final String EXTRA_ID = "collection_id";
+    private static final String EXTRA_NAME = "collection_name";
 
     private Screen screen;
     private String collectionId;
+    private String lastName;   // to follow a merge on the server: same name, another id
 
     static void open(Context context, String collectionId) {
-        context.startActivity(new Intent(context, CollectionActivity.class).putExtra(EXTRA_ID, collectionId));
+        open(context, collectionId, null);
+    }
+
+    static void open(Context context, String collectionId, String name) {
+        if (collectionId == null || collectionId.isEmpty()) return;
+        context.startActivity(new Intent(context, CollectionActivity.class)
+                .putExtra(EXTRA_ID, collectionId).putExtra(EXTRA_NAME, name));
     }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         screen = new Screen(this);
         collectionId = getIntent().getStringExtra(EXTRA_ID);
-        if (collectionId == null) {
-            finish();
-            return;
-        }
-        render();
+        lastName = getIntent().getStringExtra(EXTRA_NAME);
+        if (collectionId == null || collectionId.isEmpty()) finish();
+        // Drawn in onResume, which always follows.
     }
 
     @Override protected void onResume() {
         super.onResume();
-        if (screen != null && collectionId != null) render();   // back from a save: ticks, removals
+        if (collectionId != null && !isFinishing()) render();   // back from a save, or after a sync
+    }
+
+    @Override protected void onDestroy() {
+        Dialogs.closeAll(this);
+        super.onDestroy();
+    }
+
+    /**
+     * The collection as the vault has it now. When its id is gone but a collection with
+     * the same name is there, the server merged the phone's copy into it: follow that one.
+     */
+    private JSONObject current() {
+        Vault vault = Vault.get(this);
+        JSONObject collection = vault.collection(collectionId);
+        if (collection != null || lastName == null || lastName.isEmpty()) return collection;
+        JSONArray all = vault.collections();
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject other = all.optJSONObject(i);
+            String id = other == null ? "" : other.optString("id");
+            if (!id.isEmpty() && Vault.sameName(lastName, other.optString("name"))) {
+                collectionId = id;
+                getIntent().putExtra(EXTRA_ID, id);
+                return other;
+            }
+        }
+        return null;
     }
 
     private void render() {
-        Vault vault = Vault.get(this);
-        JSONObject collection = vault.collection(collectionId);
+        JSONObject collection = current();
         if (collection == null) {
-            finish();   // deleted (here, on the web, or by a sync)
+            // Deleted here, on the web, or by a sync. finish() is safe to reach twice.
+            if (!isFinishing()) {
+                Toast.makeText(this, "This collection was deleted.", Toast.LENGTH_SHORT).show();
+                finish();
+            }
             return;
         }
+        Vault vault = Vault.get(this);
+        lastName = CollectionViews.field(collection, "name");
         int scrollY = screen.scroll.getScrollY();
         screen.clear();
-        screen.add(topBar(collection), 0);
+        screen.add(topBar(), 0);
 
-        String emoji = collection.isNull("emoji") ? "" : collection.optString("emoji", "");
+        String emoji = CollectionViews.field(collection, "emoji");
         if (!emoji.isEmpty()) screen.add(Sheet.text(this, emoji, 40, Sheet.TEXT, Sheet.BODY), 22);
-        screen.add(Sheet.text(this, collection.optString("name"), 32, Sheet.TEXT, Sheet.HEAD), emoji.isEmpty() ? 26 : 4);
-        String about = collection.isNull("description") ? "" : collection.optString("description", "");
+        screen.add(Sheet.text(this, CollectionViews.displayName(collection), 32, Sheet.TEXT, Sheet.HEAD),
+                emoji.isEmpty() ? 26 : 4);
+        String about = CollectionViews.field(collection, "description");
         if (!about.isEmpty()) screen.add(Sheet.text(this, about, 15, Sheet.MUTED, Sheet.BODY), 8);
 
         JSONArray saves = vault.notesIn(collectionId);
@@ -79,10 +123,10 @@ public final class CollectionActivity extends Activity {
         } else {
             screen.add(list, 22);
         }
-        screen.scroll.post(() -> screen.scroll.scrollTo(0, scrollY));
+        Scrolls.keep(screen.scroll, scrollY);
     }
 
-    private View topBar(JSONObject collection) {
+    private View topBar() {
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         TextView back = Sheet.text(this, "←  VAULT", 12, Sheet.TEXT, Sheet.MONO);
@@ -93,50 +137,81 @@ public final class CollectionActivity extends Activity {
         bar.addView(back, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         TextView rename = Sheet.text(this, "RENAME", 11, Sheet.MUTED, Sheet.MONO);
         rename.setPadding(Sheet.px(this, 12), Sheet.px(this, 10), Sheet.px(this, 12), Sheet.px(this, 10));
-        rename.setOnClickListener(v -> rename(collection));
+        rename.setOnClickListener(v -> rename());
         bar.addView(rename);
         TextView delete = Sheet.text(this, "DELETE", 11, Sheet.SIGNAL, Sheet.MONO);
         delete.setPadding(Sheet.px(this, 12), Sheet.px(this, 10), 0, Sheet.px(this, 10));
-        delete.setOnClickListener(v -> delete(collection));
+        delete.setOnClickListener(v -> delete());
         bar.addView(delete);
         return bar;
     }
 
-    private void rename(JSONObject collection) {
+    private void rename() {
+        JSONObject collection = current();
+        if (collection == null) {
+            render();   // went while the screen was open
+            return;
+        }
+        String before = CollectionViews.field(collection, "name");
         EditText name = CollectionViews.input(this, "New name");
-        name.setText(collection.optString("name"));
+        name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
+        name.setText(before);
         name.setSelection(name.getText().length());
+        Dialog[] shown = new Dialog[1];
+        boolean[] done = {false};
         Runnable save = () -> {
-            String typed = name.getText().toString().trim();
-            if (typed.isEmpty()) return;
-            if (!Vault.get(this).renameCollection(collectionId, typed)) {
-                Toast.makeText(this, "You already have a collection with that name.", Toast.LENGTH_SHORT).show();
+            if (done[0]) return;
+            String typed = Vault.cleanName(name.getText().toString());
+            if (typed.isEmpty()) {
+                toast("Give it a name.");
                 return;
             }
-            render();
+            Vault vault = Vault.get(this);
+            if (vault.collection(collectionId) != null && !typed.equals(before)
+                    && !vault.renameCollection(collectionId, typed)) {
+                toast("You already have a collection with that name.");
+                return;
+            }
+            done[0] = true;
+            Dialogs.dismiss(shown[0]);
+            render();   // also closes the screen if the collection went meanwhile
         };
         name.setOnEditorActionListener((v, id, event) -> {
             save.run();
-            return false;
+            return true;
         });
-        new Sheet(this).sticker("Rename", Sheet.SIGNAL)
+        Sheet sheet = new Sheet(this).sticker("Rename", Sheet.SIGNAL)
                 .title("Rename this collection")
                 .view(name)
                 .primary("Save", save)
-                .link("Cancel", () -> { })
-                .create().show();
+                .link("Cancel", () -> { });
+        shown[0] = sheet.create();
+        // primary() dismisses before running; keep the sheet open when the name can't be used.
+        sheet.button(Sheet.PRIMARY).setOnClickListener(v -> save.run());
+        CollectionViews.withKeyboard(shown[0]);
+        Dialogs.show(this, shown[0]);
     }
 
-    private void delete(JSONObject collection) {
-        new Sheet(this).sticker("Delete", Sheet.SIGNAL)
-                .title("Delete “" + collection.optString("name") + "”?")
+    private void delete() {
+        JSONObject collection = current();
+        if (collection == null) {
+            render();
+            return;
+        }
+        Dialogs.show(this, new Sheet(this).sticker("Delete", Sheet.SIGNAL)
+                .title("Delete “" + CollectionViews.displayName(collection) + "”?")
                 .message("Only the collection goes. Every save in it stays in your vault.")
                 .primary("Delete collection", () -> {
-                    Vault.get(this).deleteCollection(collectionId);
-                    Toast.makeText(this, "Collection deleted", Toast.LENGTH_SHORT).show();
+                    Vault vault = Vault.get(this);
+                    if (vault.collection(collectionId) != null) vault.deleteCollection(collectionId);
+                    toast("Collection deleted");
                     finish();
                 })
                 .secondary("Keep it", () -> { })
-                .create().show();
+                .create());
+    }
+
+    private void toast(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
     }
 }

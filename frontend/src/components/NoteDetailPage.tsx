@@ -48,6 +48,13 @@ interface Props {
   user: User;
 }
 
+// Realtime rows don't carry the save's collections or tags. A change to them (from the phone,
+// the AI or another tab) touches the note; refetch them once a burst of updates settles.
+const JOINS_REFRESH_MS = 1_500;
+const FOCUS_REFRESH_MS = 30_000;
+
+type Joins = Pick<Note, "note_tags" | "note_collections">;
+
 export default function NoteDetailPage({ noteId, user }: Props) {
   const { token, supabase } = useAccessToken();
   const router = useRouter();
@@ -58,13 +65,21 @@ export default function NoteDetailPage({ noteId, user }: Props) {
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
   const [enriching, setEnriching] = useState(false);
+  // Counts this page's own collection changes. A fetch that started before one of them
+  // keeps the collections we have instead of putting back the older ones.
+  const collectionEdits = useRef(0);
+  const noteSeq = useRef(0);
 
   const loadNote = useCallback(async () => {
     if (!token) return;
+    const mine = ++noteSeq.current;
+    const edits = collectionEdits.current;
     try {
-      const data = await fetchNote(token, noteId);
+      const data: Note = await fetchNote(token, noteId);
+      if (mine !== noteSeq.current) return;
       lastStatus.current = data.status;
-      setNote(data);
+      setNote((prev) => (prev && edits !== collectionEdits.current
+        ? { ...data, note_collections: prev.note_collections } : data));
       // Opening a note feeds the memory layer ("never opened" resurfacing).
       if (!openedOnce.current && data.status === "done") {
         openedOnce.current = true;
@@ -73,13 +88,51 @@ export default function NoteDetailPage({ noteId, user }: Props) {
           .catch(() => { openedOnce.current = false; });
       }
     } catch {
-      toast.error("Failed to load note");
+      if (mine === noteSeq.current) toast.error("Failed to load note");
     } finally {
-      setLoading(false);
+      if (mine === noteSeq.current) setLoading(false);
     }
   }, [token, noteId]);
 
   useEffect(() => { if (token) loadNote(); }, [loadNote, token]);
+
+  /** Just the save's tags and collections, which realtime rows leave out. */
+  const joinsSeq = useRef(0);
+  const refreshJoins = useCallback(async () => {
+    if (!token) return;
+    const mine = ++joinsSeq.current;
+    const edits = collectionEdits.current;
+    try {
+      const data: Joins = await fetchNote(token, noteId);
+      if (mine !== joinsSeq.current) return;
+      setNote((prev) => (prev ? {
+        ...prev,
+        note_tags: data.note_tags ?? prev.note_tags,
+        note_collections: edits === collectionEdits.current
+          ? data.note_collections ?? prev.note_collections : prev.note_collections,
+      } : prev));
+    } catch {
+      // Background refresh: keep what we show.
+    }
+  }, [token, noteId]);
+
+  const joinsTimer = useRef<number | null>(null);
+  useEffect(() => () => { if (joinsTimer.current !== null) window.clearTimeout(joinsTimer.current); }, []);
+
+  useEffect(() => {
+    let last = Date.now();
+    function onVisible() {
+      if (document.visibilityState !== "visible" || Date.now() - last < FOCUS_REFRESH_MS) return;
+      last = Date.now();
+      refreshJoins();
+    }
+    window.addEventListener("focus", onVisible);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", onVisible);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [refreshJoins]);
 
   useEffect(() => {
     if (!token) return;
@@ -91,14 +144,17 @@ export default function NoteDetailPage({ noteId, user }: Props) {
         const updated = payload.new as Note;
         const before = lastStatus.current;
         lastStatus.current = updated.status;
-        if (updated.status === "done" && before !== "done") { loadNote(); toast.success("Processing complete!"); }
-        else setNote((prev) => (prev
+        if (updated.status === "done" && before !== "done") { loadNote(); toast.success("Processing complete!"); return; }
+        setNote((prev) => (prev
           ? { ...prev, ...updated, note_tags: prev.note_tags, note_frames: prev.note_frames,
               note_collections: prev.note_collections } : null));
+        if (updated.status === "done" && joinsTimer.current === null) {
+          joinsTimer.current = window.setTimeout(() => { joinsTimer.current = null; refreshJoins(); }, JOINS_REFRESH_MS);
+        }
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [token, noteId, loadNote, supabase]);
+  }, [token, noteId, loadNote, refreshJoins, supabase]);
 
   async function handleRetry() {
     if (!token || retrying) return;
@@ -277,7 +333,10 @@ export default function NoteDetailPage({ noteId, user }: Props) {
 
           {token && (
             <NoteCollections token={token} note={note}
-              onChange={(note_collections) => setNote((prev) => (prev ? { ...prev, note_collections } : prev))} />
+              onChange={(note_collections) => {
+                collectionEdits.current++;
+                setNote((prev) => (prev ? { ...prev, note_collections } : prev));
+              }} />
           )}
         </div>
 

@@ -9,6 +9,7 @@ import asyncio
 import difflib
 import logging
 import re
+import unicodedata
 
 from config import settings
 from database import supabase
@@ -36,11 +37,18 @@ class CommandFailed(RuntimeError):
 
 # ── Names ─────────────────────────────────────────────────────────────────
 
+def _printable(value: str) -> str:
+    """Without control characters and lone surrogates (Postgres or the JSON encoder would refuse them,
+    and a sync op that fails the same way every time would block the phone's outbox). Whitespace stays."""
+    return "".join(ch for ch in value if ch.isspace() or unicodedata.category(ch) not in ("Cc", "Cs"))
+
+
 def normalize_name(value) -> str:
-    """Collapse whitespace, strip quotes and '#', capitalize an all-lower-case name, cap at 40."""
+    """Collapse whitespace, strip quotes and '#', capitalize an all-lower-case name, cap at 40.
+    The phone does the same (CollectionRules.cleanName); keep the two in step."""
     if not isinstance(value, str):
         return ""
-    name = " ".join(value.split()).strip(_QUOTES + " ")
+    name = " ".join(_printable(value).split()).strip(_QUOTES + " ")
     if name.islower():
         name = name[0].upper() + name[1:]
     return name[:MAX_NAME].rstrip()
@@ -94,13 +102,13 @@ def find(collections: list[dict], name) -> dict | None:
 
 
 def clean_emoji(value) -> str | None:
-    value = value.strip() if isinstance(value, str) else ""
+    value = "".join(_printable(value).split()) if isinstance(value, str) else ""
     return value if 0 < len(value) <= 8 else None
 
 
 def clean_description(value) -> str | None:
-    value = " ".join(value.split()) if isinstance(value, str) else ""
-    return value[:200] or None
+    value = " ".join(_printable(value).split()) if isinstance(value, str) else ""
+    return value[:200].rstrip() or None
 
 
 # ── Storage ───────────────────────────────────────────────────────────────
@@ -194,27 +202,51 @@ def note_collection_ids(note_id: str) -> list[str]:
 
 
 def assign(user_id: str, note_id: str, names, added_by: str = "ai", existing: list[dict] | None = None) -> list[str]:
-    """Put a save in collections by name, making the missing ones. Running it again changes nothing."""
+    """
+    Put a save in collections by name, making the missing ones. Running it again changes nothing.
+    A collection deleted meanwhile (by the phone or the website, while a reel was processed or a
+    backfill ran on an older list) is skipped, and this pass doesn't make it again.
+    """
     existing = rows(user_id) if existing is None else existing
     ids: list[str] = []
     for name in names if isinstance(names, list) else []:
         collection, _ = find_or_create(user_id, name, added_by, existing)
-        if collection and collection["id"] not in ids:
+        if collection and not collection.get("_gone") and collection["id"] not in ids:
             ids.append(collection["id"])
+    linked = []
     for collection_id in ids:
-        link([note_id], collection_id, added_by)
-    return ids
+        try:
+            link([note_id], collection_id, added_by)
+        except Exception:
+            if get(user_id, collection_id) is not None:
+                raise
+            # Deleted since `existing` was read: the link broke its foreign key. Leave it deleted.
+            logger.info("Collection %s was deleted meanwhile; not filing %s in it", collection_id[:8], note_id[:8])
+            for c in existing:
+                if c["id"] == collection_id:
+                    c["_gone"] = True
+            continue
+        linked.append(collection_id)
+    return linked
+
+
+# A collection is a shelf that fills up over time. Asked for "specific" names, the model
+# named each video ("Grid animation tool", "Sambalpur heatwave"): 6 shelves for 11 saves.
+SHELF_RULE = ("A collection is a shelf that will hold many saves over time: name the theme, never one video. "
+              "Good: \"Design tools\", \"Odisha travel\", \"Weeknight dinners\", \"Rhythm games\", \"Wildlife\". "
+              "Bad: \"Grid animation tool\", \"Sambalpur heatwave\" (one video each). "
+              "Not just the bare category either (\"Design\", \"Travel\").")
 
 
 def prompt_rule(collections: list[dict]) -> str:
     """The summary prompt's sentence about the user's existing collections."""
     names = ", ".join(c["name"] for c in collections[:PROMPT_NAMES] if c.get("name"))
     if not names:
-        return "The user has no collections yet. Make a new, specific name (not just the category)."
+        return "The user has no collections yet. Make a new theme name. " + SHELF_RULE
     if len(collections) >= MAX_COLLECTIONS:
         return f"The user already has these collections: {names}. Pick only from these names."
-    return (f"The user already has these collections: {names}. Reuse one when it fits. "
-            "Otherwise make a new, specific name (not just the category).")
+    return (f"The user already has these collections: {names}. Reuse one whenever the save fits its theme, "
+            "even loosely. Only otherwise make a new theme name. " + SHELF_RULE)
 
 
 async def _db(operation):
@@ -279,7 +311,7 @@ async def backfill(user_id: str, note_ids: list[str]):
 _BACKFILL_PROMPT = """Sort a user's saved videos into collections.
 
 {rule}
-Give every save 1-2 collections of 1-3 words, specific like "Goa trip", "Weeknight dinners" or "Blender tricks". Put similar saves under the same name.
+Give every save 1-2 collections of 1-3 words. Use as few collections as you can: about one for every 3-5 saves. Group saves that share a theme even when their details differ, and give a save a second collection only when it clearly belongs to two themes.
 
 SAVES (ref | title | category | tags):
 {saves}

@@ -71,7 +71,9 @@ note_collections(
 ## Names
 
 `normalize_name(s)`:
-- trims and collapses whitespace,
+- drops control characters and lone surrogates (Postgres or the JSON encoder would refuse
+  them, and a sync op that failed that way would be sent again forever),
+- trims and collapses whitespace (any Unicode space),
 - strips surrounding quotes and `#`,
 - capitalizes the first letter only when the name is all lower case,
 - caps the length at 40.
@@ -83,6 +85,13 @@ note_collections(
 
 Every place that creates a collection (pipeline, backfill, command, manual) goes
 through `find_or_create(user_id, name, source)`.
+
+The phone applies the same rules (`CollectionRules.cleanName`, `sameName` with a port of
+difflib's ratio, `find`), so it reuses a collection exactly when the server would merge into
+it, and refuses a rename the server would refuse. The two test suites check the same cases
+(`tests/test_collections.py`, `app/src/test/.../CollectionRulesTest.java`); change both
+together. On the phone a blank name (once cleaned) makes nothing, and past 80 collections
+`createCollection` returns null instead of queueing a create the server would refuse.
 
 ## Pipeline
 
@@ -158,6 +167,33 @@ Notes in `GET /notes`, `GET /notes/{id}` and the sync rows include
   - `collection_delete` args `{collection_id}`.
 
   An unknown collection is `gone` and invalid args are `rejected`, the same as for notes.
+- Each collection op's result carries `collection_id`, the collection's id on the server.
+  When it isn't the phone's id (merged into a same-named collection, or the id was taken),
+  the phone moves its waiting ops, list and links to it, and later ops in the same batch
+  are pointed at it by the server. A delete of the phone's id is not applied to the
+  collection it was merged into. Details: docs/local-first-sync.md, "Collection ids the
+  server replaced".
+
+## When the phone and the server disagree
+
+| Case | What happens |
+|---|---|
+| Phone makes "Goa trip" offline; the website made "goa trips" | The create is `applied` with the website's `collection_id`; adds, removes and renames follow it; the phone moves to that id |
+| Phone's new id is taken (another user's collection) | A new id is made and returned; the phone moves to it |
+| Add to a collection deleted elsewhere | The add has the name, so the collection comes back (same id, only this save): the add wins |
+| Rename or remove on a collection deleted elsewhere; delete of one already deleted | `gone`; the next pull shows the server's list |
+| Rename to a name that now clashes | `rejected`; the next pull shows the server's name |
+| Create past 80 collections, or a blank name | `rejected`; the add that followed is rejected too and the push answer's row takes the link off the save |
+| Two devices make the same name at once | The unique index stops the second insert; it re-reads and joins the first collection (`applied`, that `collection_id`) |
+| Rename racing another same-named collection | The unique index is caught and the clash is `rejected`, never a 503 |
+| Pipeline or backfill files a save while the phone deletes the collection | The link fails its foreign key; `assign` skips that collection and doesn't make it again in that pass |
+| A pull page between a local change and its push | Waiting collection ops are applied on top of every page's list and every pulled row |
+| A rename (from anywhere) | The saves in that collection get new search words on the phone, though their rows didn't change |
+| Save deleted while a collection op for it waits | The op is `gone`; the tombstone removes the save and its waiting ops |
+
+Known limit: a reel being processed while its collection is deleted or renamed can make a
+collection with the old name, because the AI picked from the list it was shown. Both sides
+then agree on it.
 
 ## Detail kinds
 

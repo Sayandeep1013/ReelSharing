@@ -26,31 +26,56 @@ const FIELD_LABELS: Record<string, string> = {
   ideas: "Ideas", facts: "Facts", explore_next: "Explore next",
 };
 
-const PLACE_SEPARATOR = " — ";
+// "Name — area — why it's worth it". Models sometimes use an en dash, a spaced hyphen or a bar.
+const PLACE_SEPARATOR = /\s+[—–|]\s+|\s+-\s+/;
+const MAPS_QUERY_MAX = 120;
 
 /**
  * Google Maps search link for a travel `places` item ("Name — area — why it's worth it"):
- * searches the text before the second " — " (name and area), the same as the phone.
+ * searches the text before the second separator (name and area), the same as the phone.
+ * A place without separators is searched as it is, cut to a sane length.
  */
 export function placeMapsUrl(text: string): string | null {
-  const query = text.split(PLACE_SEPARATOR).slice(0, 2).join(PLACE_SEPARATOR).trim();
+  const query = text.split(PLACE_SEPARATOR).slice(0, 2).map((part) => part.trim()).filter(Boolean)
+    .join(", ").slice(0, MAPS_QUERY_MAX).trim();
   return query ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}` : null;
 }
 
-export function getContentDetails(metadata?: Record<string, unknown>) {
+/** "best_time" → "Best time": a label for a field this version doesn't know yet. */
+function fieldLabel(key: string): string | null {
+  if (Object.prototype.hasOwnProperty.call(FIELD_LABELS, key)) return FIELD_LABELS[key];
+  const words = /^[a-z][a-z0-9_]{0,39}$/.test(key) ? key.replace(/_+/g, " ").trim() : "";
+  return words ? words[0].toUpperCase() + words.slice(1) : null;
+}
+
+/** One detail item; plain strings and bad timestamps (from older or looser replies) are tolerated. */
+function contentItem(item: unknown): ContentItem | null {
+  if (typeof item === "string") return item.trim() ? { text: item.trim(), timestamp_seconds: null } : null;
+  if (typeof item !== "object" || item === null) return null;
+  const { text, timestamp_seconds: at } = item as { text?: unknown; timestamp_seconds?: unknown };
+  if (typeof text !== "string" || !text.trim()) return null;
+  return {
+    text: text.trim(),
+    timestamp_seconds: typeof at === "number" && Number.isFinite(at) && at >= 0 ? at : null,
+  };
+}
+
+export function getContentDetails(metadata?: Record<string, unknown> | null) {
   const raw = metadata?.reelsharing_content_v1;
   if (typeof raw !== "object" || raw === null) return null;
   const data = raw as Record<string, unknown>;
   const kind = data.type;
-  if (data.version !== 1 || typeof kind !== "string" || !Object.prototype.hasOwnProperty.call(CONTENT_TYPES, kind)
-      || typeof data.fields !== "object" || data.fields === null) return null;
+  if (data.version !== 1 || typeof data.fields !== "object" || data.fields === null || Array.isArray(data.fields)) return null;
+  // A kind this version doesn't know yet (added on the server first) is shown as general details.
+  const type: ContentType = typeof kind === "string" && Object.prototype.hasOwnProperty.call(CONTENT_TYPES, kind)
+    ? kind as ContentType : "general";
   const fields = Object.entries(data.fields).flatMap(([key, entries]) => {
-    if (!Object.prototype.hasOwnProperty.call(FIELD_LABELS, key) || !Array.isArray(entries)) return [];
-    const items: ContentItem[] = entries.filter((item): item is ContentItem =>
-      item != null && typeof item.text === "string" && item.text.trim() !== "");
-    return items.length ? [{ key, label: FIELD_LABELS[key], items }] : [];
+    const label = fieldLabel(key);
+    if (!label || !Array.isArray(entries)) return [];
+    const items = entries.map(contentItem).filter((item): item is ContentItem => item !== null);
+    return items.length ? [{ key, label, items }] : [];
   });
-  return fields.length ? { type: kind as ContentType, fields } : null;
+  return fields.length ? { type, fields } : null;
 }
 
 export function clipDuration(note: Pick<Note, "duration_seconds" | "metadata">) {

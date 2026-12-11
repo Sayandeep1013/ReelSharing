@@ -36,10 +36,12 @@ public final class NoteActivity extends Activity {
     private JSONObject note;
     private boolean openedSent;
     private boolean loading;
+    private boolean paused;
+    private String chips = "";   // what the collection chips said when last drawn
 
     /** Ask, then delete a save; {@code after} runs on the UI thread once it's gone. */
     static void confirmDelete(Activity activity, String noteId, String title, Runnable after) {
-        new Sheet(activity).sticker("Delete", Sheet.SIGNAL)
+        Dialogs.show(activity, new Sheet(activity).sticker("Delete", Sheet.SIGNAL)
                 .title("Delete this save?")
                 .message("“" + title + "” will be removed from your vault and your memory: its to-dos, "
                         + "reminders and recap. This can't be undone.")
@@ -50,7 +52,7 @@ public final class NoteActivity extends Activity {
                     after.run();
                 })
                 .secondary("Keep it", () -> { })
-                .create().show();
+                .create());
     }
 
     static void open(Context context, String noteId) {
@@ -130,12 +132,20 @@ public final class NoteActivity extends Activity {
 
     @Override protected void onPause() {
         handler.removeCallbacks(poll);
+        paused = true;
         super.onPause();
     }
 
     @Override protected void onResume() {
         super.onResume();
-        if (note != null && Labels.inProgress(note.optString("status"))) handler.postDelayed(poll, POLL_MS);
+        if (note == null) return;
+        if (paused) {
+            // Back from a collection or another save: renames, deletes and removals made there show now.
+            paused = false;
+            reloadLocal();
+        } else if (Labels.inProgress(note.optString("status"))) {
+            handler.postDelayed(poll, POLL_MS);
+        }
     }
 
     private void load(boolean first) {
@@ -147,6 +157,7 @@ public final class NoteActivity extends Activity {
             try {
                 vault.sync(client, false);
                 JSONObject fresh = vault.note(noteId);
+                String freshChips = chipsKey(vault, fresh);
                 ui(() -> {
                     loading = false;
                     if (fresh == null) {
@@ -154,7 +165,8 @@ public final class NoteActivity extends Activity {
                         finish();
                         return;
                     }
-                    if (note == null || !fresh.toString().equals(note.toString())) {
+                    // A rename or delete of one of its collections changes the chips, not the save.
+                    if (note == null || !fresh.toString().equals(note.toString()) || !freshChips.equals(chips)) {
                         note = fresh;
                         render();
                     } else if (Labels.inProgress(note.optString("status"))) {
@@ -195,7 +207,11 @@ public final class NoteActivity extends Activity {
     private void reloadLocal() {
         JSONObject local = Vault.get(this).note(noteId);
         if (local == null) {
-            finish();
+            // Deleted elsewhere (the website, a sync, a related save's screen).
+            if (!isFinishing()) {
+                toast("This save was deleted.");
+                finish();
+            }
             return;
         }
         note = local;
@@ -234,6 +250,7 @@ public final class NoteActivity extends Activity {
         screen.add(Sheet.text(this, Labels.title(note), 30, Sheet.TEXT, Sheet.HEAD), 6);
         View badges = badges();
         if (badges != null) screen.add(badges, 12);
+        chips = chipsKey(Vault.get(this), note);
         if ("done".equals(note.optString("status"))) {
             screen.add(CollectionViews.onNote(this, noteId, note, this::reloadLocal), 14);
         }
@@ -250,7 +267,17 @@ public final class NoteActivity extends Activity {
             addContent();
         }
 
-        screen.scroll.post(() -> screen.scroll.scrollTo(0, scrollY));
+        Scrolls.keep(screen.scroll, scrollY);
+    }
+
+    /** What the collection chips say; a collection renamed or deleted elsewhere changes it. */
+    private static String chipsKey(Vault vault, JSONObject note) {
+        StringBuilder key = new StringBuilder();
+        for (String id : Vault.collectionIds(note)) {
+            JSONObject c = vault.collection(id);
+            key.append(id).append('=').append(c == null ? "" : CollectionViews.label(c)).append('\n');
+        }
+        return key.toString();
     }
 
     private View backBar() {
@@ -468,6 +495,7 @@ public final class NoteActivity extends Activity {
 
     @Override protected void onDestroy() {
         handler.removeCallbacks(poll);
+        Dialogs.closeAll(this);
         super.onDestroy();
     }
 }

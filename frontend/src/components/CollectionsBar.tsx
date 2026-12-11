@@ -5,14 +5,15 @@ import Link from "next/link";
 import { toast } from "sonner";
 import { Check, KeyRound, Loader2, Pencil, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 import {
-  ApiError, deleteCollection, needsAiKey, organizeCollections, runCollectionCommand, updateCollection,
+  ApiError, aiKeyProblem, deleteCollection, errorMessage, organizeCollections, runCollectionCommand, updateCollection,
+  type AiKeyProblem,
 } from "@/lib/api";
-import { collectionLabel, describeChange } from "@/lib/collections";
-import type { AiMode, Collection, CollectionChange } from "@/types";
+import { collectionLabel, commandResult, describeChange } from "@/lib/collections";
+import type { AiMode, Collection } from "@/types";
 
 const COMMAND_MAX = 300;
-// The background pass takes a while; look again a couple of times so new collections show up.
-const ORGANIZE_REFRESH_MS = [20_000, 60_000];
+// The background pass takes a while; look again a few times so new collections show up.
+const ORGANIZE_REFRESH_MS = [15_000, 45_000, 90_000, 180_000];
 
 interface Props {
   token: string;
@@ -20,12 +21,21 @@ interface Props {
   loaded: boolean;
   selectedId: string;
   onSelect: (collectionId: string) => void;
-  onCollectionsChange: (collections: Collection[]) => void;
+  /** Gets an updater, so a change applies to the newest list, not the one from before the request. */
+  onCollectionsChange: (update: (prev: Collection[]) => Collection[]) => void;
   reloadCollections: () => void;
+  /** A quiet refetch of the saves (no skeleton). */
   reloadNotes: () => void;
   /** The user has finished saves (so "Organize my vault" has something to do). */
   hasSaves: boolean;
   aiMode: AiMode | null;
+}
+
+/** What to tell the user about their AI key, for something that "runs on your own AI key". */
+function keyNotice(problem: AiKeyProblem, what: string) {
+  if (problem === "ai_key_rejected") return "Your Groq key was rejected. Update it in Settings.";
+  if (problem === "ai_key_limited") return "Your Groq key hit its limit. Try again later, or update it in Settings.";
+  return `${what} runs on your own AI key. Add your free Groq key in Settings.`;
 }
 
 function KeyNotice({ children }: { children: React.ReactNode }) {
@@ -49,39 +59,86 @@ export default function CollectionsBar({
 
   const [command, setCommand] = useState("");
   const [commandBusy, setCommandBusy] = useState(false);
-  const [result, setResult] = useState<{ reply: string; changes: CollectionChange[] } | null>(null);
+  // State updates land on the next render; a fast double Enter must not send twice.
+  const commandInFlight = useRef(false);
+  const [result, setResult] = useState<ReturnType<typeof commandResult> | null>(null);
   const [commandError, setCommandError] = useState("");
-  const [commandNeedsKey, setCommandNeedsKey] = useState(false);
+  const [commandKeyProblem, setCommandKeyProblem] = useState<AiKeyProblem | null>(null);
 
   const [organizing, setOrganizing] = useState(false);
   const [organized, setOrganized] = useState<{ queued: number } | null>(null);
-  const [organizeNeedsKey, setOrganizeNeedsKey] = useState(false);
+  const [organizeKeyProblem, setOrganizeKeyProblem] = useState<AiKeyProblem | null>(null);
   const timers = useRef<number[]>([]);
+
+  // Where keyboard focus goes after the next render: a collection id (its rename button),
+  // or "" (the Edit/Done button, else the command box). The element that had focus is gone.
+  const focusAfter = useRef<string | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const commandRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => () => { timers.current.forEach((t) => window.clearTimeout(t)); }, []);
   // Leave edit mode when the last collection goes.
   useEffect(() => { if (collections.length === 0) { setEditing(false); setRenamingId(null); } }, [collections.length]);
+  // The collection being renamed was deleted or merged elsewhere: drop the form.
+  useEffect(() => {
+    if (renamingId && !collections.some((c) => c.id === renamingId)) setRenamingId(null);
+  }, [collections, renamingId]);
+  useEffect(() => {
+    const target = focusAfter.current;
+    if (target === null) return;
+    focusAfter.current = null;
+    const rename = target
+      ? listRef.current?.querySelector<HTMLButtonElement>(`[data-rename-id="${CSS.escape(target)}"]`)
+      : null;
+    (rename ?? toggleRef.current ?? commandRef.current)?.focus();
+  });
 
   function startRename(c: Collection) {
     setRenamingId(c.id);
     setRenameDraft(c.name);
   }
 
+  function cancelRename(c: Collection) {
+    setRenamingId(null);
+    focusAfter.current = c.id;
+  }
+
+  /** The collection is gone on the server (deleted or merged elsewhere): drop it here too. */
+  function forget(c: Collection) {
+    onCollectionsChange((prev) => prev.filter((x) => x.id !== c.id));
+    if (selectedId === c.id) onSelect("");
+    reloadCollections();
+    reloadNotes();
+  }
+
   async function saveRename(e: React.FormEvent, c: Collection) {
     e.preventDefault();
     const name = renameDraft.trim().replace(/\s+/g, " ");
-    if (!name || name === c.name) { setRenamingId(null); return; }
+    if (!name || name === c.name) { cancelRename(c); return; }
     if (!token || busyId) return;
     setBusyId(c.id);
     try {
       const updated = await updateCollection(token, c.id, { name });
-      onCollectionsChange(collections.map((x) => (x.id === c.id ? { ...x, ...updated, count: updated.count ?? x.count } : x)));
+      onCollectionsChange((prev) => prev.map((x) => (x.id === c.id
+        ? { ...x, ...updated, count: typeof updated.count === "number" ? updated.count : x.count } : x)));
       setRenamingId(null);
-      toast.success(`Renamed to “${updated.name ?? name}”`);
+      focusAfter.current = c.id;
+      // The server tidies names ("recipes" → "Recipes"), so the result can equal the old name.
+      const saved = typeof updated.name === "string" ? updated.name : name;
+      if (saved !== c.name) toast.success(`Renamed to “${saved}”`);
     } catch (err: unknown) {
-      toast.error(err instanceof ApiError && err.status === 409
-        ? `You already have a collection called “${name}”.`
-        : err instanceof Error ? err.message : "Could not rename the collection");
+      if (err instanceof ApiError && err.status === 404) {
+        toast.info(`“${c.name}” was deleted elsewhere.`);
+        focusAfter.current = "";
+        forget(c);
+      } else if (err instanceof ApiError && err.status === 409) {
+        // The clash may be a collection made elsewhere that this page hasn't listed yet.
+        toast.error(errorMessage(err, `You already have a collection called “${name}”.`));
+        reloadCollections();
+      } else {
+        toast.error(errorMessage(err, "Could not rename the collection"));
+      }
     } finally {
       setBusyId(null);
     }
@@ -91,14 +148,23 @@ export default function CollectionsBar({
     if (!token || busyId) return;
     const saves = c.count === 1 ? "The 1 save in it stays" : `The ${c.count} saves in it stay`;
     if (!confirm(`Delete the collection “${collectionLabel(c)}”? ${saves} in your vault.`)) return;
+    const index = collections.findIndex((x) => x.id === c.id);
+    const next = collections[index + 1] ?? collections[index - 1];
     setBusyId(c.id);
     try {
       await deleteCollection(token, c.id);
-      onCollectionsChange(collections.filter((x) => x.id !== c.id));
-      if (selectedId === c.id) onSelect("");
       toast.success(`Deleted “${c.name}”`);
+      focusAfter.current = next?.id ?? "";
+      forget(c);
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Could not delete the collection");
+      if (err instanceof ApiError && err.status === 404) {
+        // Deleted (or merged) elsewhere already: the outcome the user wanted.
+        toast.info(`“${c.name}” was already deleted.`);
+        focusAfter.current = next?.id ?? "";
+        forget(c);
+      } else {
+        toast.error(errorMessage(err, "Could not delete the collection"));
+      }
     } finally {
       setBusyId(null);
     }
@@ -106,23 +172,27 @@ export default function CollectionsBar({
 
   async function submitCommand(e: React.FormEvent) {
     e.preventDefault();
-    const text = command.trim();
-    if (!text || commandBusy || !token) return;
+    const text = command.trim().replace(/\s+/g, " ").slice(0, COMMAND_MAX);
+    if (!text || commandInFlight.current || !token) return;
+    commandInFlight.current = true;
     setCommandBusy(true);
     setCommandError("");
-    setCommandNeedsKey(false);
+    setCommandKeyProblem(null);
     setResult(null);
     try {
       const res = await runCollectionCommand(token, text);
-      setResult({ reply: res.reply ?? "", changes: Array.isArray(res.changes) ? res.changes : [] });
+      const summary = commandResult(res);
+      setResult(summary);
       setCommand("");
-      if (Array.isArray(res.collections)) onCollectionsChange(res.collections);
+      if (Array.isArray(res?.collections)) onCollectionsChange(() => res.collections);
       else reloadCollections();
-      reloadNotes();
+      if (summary.changes.length > 0) reloadNotes();
     } catch (err: unknown) {
-      if (needsAiKey(err)) setCommandNeedsKey(true);
-      else setCommandError(err instanceof Error ? err.message : "Could not run that");
+      const problem = aiKeyProblem(err);
+      if (problem) setCommandKeyProblem(problem);
+      else setCommandError(errorMessage(err, "Could not run that. Try again in a minute."));
     } finally {
+      commandInFlight.current = false;
       setCommandBusy(false);
     }
   }
@@ -130,18 +200,19 @@ export default function CollectionsBar({
   async function organize() {
     if (!token || organizing) return;
     setOrganizing(true);
-    setOrganizeNeedsKey(false);
+    setOrganizeKeyProblem(null);
     try {
       const res = await organizeCollections(token);
-      const queued = typeof res.queued === "number" ? res.queued : 0;
+      const queued = typeof res?.queued === "number" ? res.queued : 0;
       setOrganized({ queued });
       if (queued > 0) {
         timers.current.forEach((t) => window.clearTimeout(t));
         timers.current = ORGANIZE_REFRESH_MS.map((ms) => window.setTimeout(() => { reloadCollections(); reloadNotes(); }, ms));
       }
     } catch (err: unknown) {
-      if (needsAiKey(err)) setOrganizeNeedsKey(true);
-      else toast.error(err instanceof Error ? err.message : "Could not organize your vault");
+      const problem = aiKeyProblem(err);
+      if (problem) setOrganizeKeyProblem(problem);
+      else toast.error(errorMessage(err, "Could not organize your vault"));
     } finally {
       setOrganizing(false);
     }
@@ -157,7 +228,7 @@ export default function CollectionsBar({
           Collections
         </h2>
         {collections.length > 0 && (
-          <button type="button" onClick={() => { setEditing((v) => !v); setRenamingId(null); }}
+          <button type="button" ref={toggleRef} onClick={() => { setEditing((v) => !v); setRenamingId(null); }}
             aria-pressed={editing}
             className="flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-[#6B6560] hover:text-[#1C1C1C] transition-colors">
             {editing ? <><Check className="h-3 w-3" /> Done</> : <><Pencil className="h-3 w-3" /> Edit</>}
@@ -172,24 +243,26 @@ export default function CollectionsBar({
           ))}
         </div>
       ) : collections.length > 0 && (editing ? (
-        <ul className="flex flex-wrap gap-2" aria-label="Edit collections">
+        <ul ref={listRef} className="flex flex-wrap gap-2" aria-label="Edit collections">
           {collections.map((c) => (
             <li key={c.id}>
               {renamingId === c.id ? (
                 <form onSubmit={(e) => saveRename(e, c)} className="flex items-center gap-1">
+                  {/* readOnly while saving, not disabled: a disabled field loses focus, and after
+                      a "name taken" error the user should be able to keep typing. */}
                   <input
                     type="text" value={renameDraft} autoFocus maxLength={40}
                     onChange={(e) => setRenameDraft(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === "Escape") setRenamingId(null); }}
+                    onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); cancelRename(c); } }}
                     aria-label={`New name for ${c.name}`}
-                    disabled={busyId === c.id}
+                    readOnly={busyId === c.id} aria-busy={busyId === c.id}
                     className="w-40 px-2 py-1 border-2 border-[#1C1C1C] bg-[#F0EDE6] text-[#1C1C1C] text-xs focus:outline-none focus:border-[#E85234]"
                   />
                   <button type="submit" disabled={busyId === c.id || !renameDraft.trim()} aria-label="Save name"
                     className="p-1.5 border-2 border-[#1C1C1C] bg-[#1C1C1C] text-[#F0EDE6] disabled:opacity-50">
                     {busyId === c.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
                   </button>
-                  <button type="button" onClick={() => setRenamingId(null)} aria-label="Cancel renaming"
+                  <button type="button" onClick={() => cancelRename(c)} aria-label="Cancel renaming"
                     className="p-1.5 border-2 border-[#1C1C1C] text-[#6B6560] hover:text-[#1C1C1C]">
                     <X className="h-3 w-3" />
                   </button>
@@ -198,7 +271,7 @@ export default function CollectionsBar({
                 <span className={`${chipBase} bg-[#F0EDE6] text-[#1C1C1C]`}>
                   {collectionLabel(c)}
                   <button type="button" onClick={() => startRename(c)} disabled={busyId !== null}
-                    aria-label={`Rename ${c.name}`} title="Rename"
+                    data-rename-id={c.id} aria-label={`Rename ${c.name}`} title="Rename"
                     className="ml-1 opacity-50 hover:opacity-100 disabled:opacity-30">
                     <Pencil className="h-3 w-3" />
                   </button>
@@ -263,8 +336,8 @@ export default function CollectionsBar({
                 Nothing to organize right now. New saves are filed into collections as they’re processed.
               </p>
             )
-          ) : organizeNeedsKey ? (
-            <KeyNotice>Organizing runs on your own AI key. Add your free Groq key in Settings.</KeyNotice>
+          ) : organizeKeyProblem ? (
+            <KeyNotice>{keyNotice(organizeKeyProblem, "Organizing")}</KeyNotice>
           ) : (
             <div className="flex flex-wrap items-center gap-3">
               <button type="button" onClick={organize} disabled={organizing || !token}
@@ -285,14 +358,15 @@ export default function CollectionsBar({
         <div className="relative flex-1">
           <Sparkles className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#E85234]" aria-hidden="true" />
           <input
+            ref={commandRef}
             id="collection-command"
             type="text"
             value={command}
             onChange={(e) => setCommand(e.target.value)}
             maxLength={COMMAND_MAX}
-            disabled={commandBusy}
+            readOnly={commandBusy} aria-busy={commandBusy}
             placeholder="Ask to organize your vault… e.g. ‘make a collection for my Goa trip’"
-            className="w-full pl-9 pr-3 py-2 border-2 border-[#1C1C1C] bg-[#F0EDE6] text-[#1C1C1C] text-sm placeholder-[#8A8580] focus:outline-none focus:border-[#E85234] disabled:opacity-60"
+            className="w-full pl-9 pr-3 py-2 border-2 border-[#1C1C1C] bg-[#F0EDE6] text-[#1C1C1C] text-sm placeholder-[#8A8580] focus:outline-none focus:border-[#E85234] read-only:opacity-60"
           />
         </div>
         <button type="submit" disabled={commandBusy || !command.trim() || !token}
@@ -302,8 +376,8 @@ export default function CollectionsBar({
       </form>
 
       <div aria-live="polite" className="space-y-2 empty:hidden">
-        {commandNeedsKey && (
-          <KeyNotice>The command box runs on your own AI key. Add your free Groq key in Settings.</KeyNotice>
+        {commandKeyProblem && (
+          <KeyNotice>{keyNotice(commandKeyProblem, "The command box")}</KeyNotice>
         )}
         {commandError && (
           <p className="p-3 border-2 border-red-600 bg-red-50 text-red-700 text-xs">{commandError}</p>
@@ -326,6 +400,19 @@ export default function CollectionsBar({
               </ul>
             ) : (
               <p className="text-xs text-[#6B6560]">Nothing was changed.</p>
+            )}
+            {result.skipped.length > 0 && (
+              <div className="space-y-1">
+                <p className="text-[10px] font-black uppercase tracking-wider text-[#6B6560]">Skipped</p>
+                <ul className="space-y-1">
+                  {result.skipped.map((reason, i) => (
+                    <li key={i} className="flex gap-2 text-xs text-[#6B6560]">
+                      <X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      {reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
           </div>
         )}

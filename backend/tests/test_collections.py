@@ -12,7 +12,8 @@ for name in ("SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY", "
 
 from services import ai_keys, summarizer  # noqa: E402
 from services.collections import (  # noqa: E402
-    MAX_OPS, clean_names, clean_operations, find, normalize_name, prompt_rule, same_name,
+    MAX_OPS, clean_description, clean_emoji, clean_names, clean_operations, find, normalize_name, prompt_rule,
+    same_name,
 )
 from services.content_details import CATEGORY_BY_KIND, SCHEMAS, normalize_category, normalize_details  # noqa: E402
 
@@ -27,6 +28,16 @@ class NameTests(unittest.TestCase):
         self.assertEqual(len(normalize_name("x" * 90)), 40)
         self.assertEqual(normalize_name("  \"  \" "), "")
         self.assertEqual(normalize_name(None), "")
+        # Control characters and lone surrogates would make Postgres or the JSON encoder fail the
+        # same way on every resend of a sync op; whitespace of any kind is a space.
+        self.assertEqual(normalize_name("goa\x00 trip\ud800"), "Goa trip")
+        self.assertEqual(normalize_name(" goa trip\t\n"), "Goa trip")
+        self.assertEqual(normalize_name("\x00\x07"), "")
+        self.assertEqual(clean_emoji("\U0001F334\x00"), "\U0001F334")
+        self.assertEqual(clean_description("a\x00b\n c  "), "ab c")
+        # The phone's CollectionRulesTest checks the same cases.
+        self.assertEqual(normalize_name("«Goa» trip"), "Goa» trip")
+        self.assertEqual(normalize_name("\U0001F334" * 45), "\U0001F334" * 40)
 
     def test_same_name(self):
         for a, b in [("Recipe", "Recipes"), ("Recipe", "recipes "), ("Dish", "dishes"), ("Goa trip", "goa  trip"),
@@ -34,8 +45,14 @@ class NameTests(unittest.TestCase):
             with self.subTest(a=a, b=b):
                 self.assertTrue(same_name(a, b))
                 self.assertTrue(same_name(b, a))
+        # Also checked by the phone's CollectionRulesTest, so the phone reuses a collection exactly
+        # when the server would merge into it.
+        for a, b in [("Movies", "Movie"), ("Bus", "Buses"), ("Wildlife", "Wild life"), ("Blender tips", "Blender trips")]:
+            with self.subTest(a=a, b=b):
+                self.assertTrue(same_name(a, b))
         for a, b in [("Cooking", "Coding"), ("Goa trip 2025", "Goa trip 2026"), ("Tips", "Trips"),
-                     ("Recipes", "Desserts"), ("", ""), (None, "Recipes")]:
+                     ("Recipes", "Desserts"), ("", ""), (None, "Recipes"), ("Goa trip", "Goa trlp"),
+                     ("Gaming", "Games"), ("Gas", "Ga")]:
             with self.subTest(a=a, b=b):
                 self.assertFalse(same_name(a, b))
 
@@ -54,7 +71,8 @@ class NameTests(unittest.TestCase):
     def test_prompt_rule(self):
         self.assertIn("no collections yet", prompt_rule([]))
         rule = prompt_rule([{"name": "Goa trip"}, {"name": "Recipes"}])
-        self.assertIn("The user already has these collections: Goa trip, Recipes. Reuse one when it fits.", rule)
+        self.assertIn("The user already has these collections: Goa trip, Recipes. Reuse one whenever the save fits", rule)
+        self.assertIn("never one video", rule)
         many = [{"name": f"C{i}"} for i in range(80)]
         self.assertIn("Pick only from these", prompt_rule(many))
         self.assertNotIn("C60", prompt_rule(many))  # up to 60 names in the prompt

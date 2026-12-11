@@ -59,6 +59,8 @@ public final class SyncJob extends JobService {
     static void keepFresh(Context context) {
         JobScheduler jobs = context.getSystemService(JobScheduler.class);
         if (jobs == null) return;
+        // A force-stop cancels every job; changes still waiting go up as soon as there's a network.
+        if (Vault.get(context).pending() > 0) schedule(context);
         for (JobInfo pending : jobs.getAllPendingJobs()) {
             if (pending.getId() == PERIODIC) return;
         }
@@ -97,6 +99,7 @@ public final class SyncJob extends JobService {
         final int id = params.getJobId();
         ReelClient.FETCH.execute(() -> {
             boolean again = false;
+            boolean followAgain = false;
             try {
                 ReelClient client = new ReelClient(app);
                 if (!client.hasSession()) return;
@@ -104,9 +107,7 @@ public final class SyncJob extends JobService {
                 vault.sync(client, false);
                 if (id == FOLLOW) {
                     long since = app.getSharedPreferences("sync", MODE_PRIVATE).getLong(FOLLOW_SINCE, 0);
-                    if (anyProcessing(vault.notes()) && System.currentTimeMillis() - since < FOLLOW_FOR_MS) {
-                        followLater(app, FOLLOW_EVERY_MS);
-                    }
+                    followAgain = anyProcessing(vault.notes()) && System.currentTimeMillis() - since < FOLLOW_FOR_MS;
                 }
             } catch (ReelClient.SignInRequired e) {
                 // Nothing to sync for a signed-out phone.
@@ -115,6 +116,8 @@ public final class SyncJob extends JobService {
                 again = id != PERIODIC;   // periodic simply runs again at its next slot
             } finally {
                 jobFinished(params, again);
+                // Only after finishing: scheduling this job's id while it runs would cancel it.
+                if (followAgain) followLater(app, FOLLOW_EVERY_MS);
             }
         });
         return true;

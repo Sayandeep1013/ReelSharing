@@ -107,6 +107,7 @@ final class ReelClient {
         JSONObject session = token("pkce", new JSONObject().put("auth_code", code)
                 .put("code_verifier", flow.getString("v")));
         Vault.get(context).clear(); // possibly another account: never show its saves
+        Images.clear(context);
         KeysActivity.remember(context, null);
         saveSession(session);
         try {
@@ -159,6 +160,7 @@ final class ReelClient {
         store.remove(PKCE);
         store.remove(RETURN_SHARE);
         Vault.get(context).clear();
+        Images.clear(context);
         SyncJob.cancelAll(context);
         KeysActivity.remember(context, null);
     }

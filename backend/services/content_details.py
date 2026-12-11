@@ -8,9 +8,12 @@ SCHEMAS = {
     "massage": ("target_areas", "techniques", "timing", "cautions"),
     "gaming": ("game", "mode_or_map", "strategy", "settings", "mistakes"),
     "tutorial": ("tools", "prerequisites", "steps", "pitfalls"),
+    "travel": ("places", "tips", "best_time", "costs"),
+    "product": ("products", "where_to_buy", "prices", "alternatives"),
+    "ideas": ("ideas", "facts", "explore_next"),
     "general": ("practical_details",),
 }
-CATEGORY_BY_KIND = {"recipe": "Cooking", "massage": "Health", "gaming": "Gaming"}
+CATEGORY_BY_KIND = {"recipe": "Cooking", "massage": "Health", "gaming": "Gaming", "travel": "Travel"}
 DETAILS_KEY = "reelsharing_content_v1"
 
 

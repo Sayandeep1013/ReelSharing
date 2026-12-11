@@ -24,6 +24,9 @@
             android:theme="@style/Theme.ReelSharing.App"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".CollectionActivity" android:exported="false"
+            android:theme="@style/Theme.ReelSharing.App"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
         <activity android:name=".KeysActivity" android:exported="false"
             android:theme="@style/Theme.ReelSharing.App"
             android:configChanges="orientation|screenSize|keyboardHidden"

@@ -4,11 +4,12 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { User } from "@supabase/supabase-js";
 import { toast } from "sonner";
-import { ArrowLeft, Brain, ExternalLink, ChevronDown, ChevronUp, Loader2, Trash2, RefreshCw } from "lucide-react";
+import { ArrowLeft, Brain, ExternalLink, ChevronDown, ChevronUp, Loader2, MapPin, Trash2, RefreshCw } from "lucide-react";
 import { fetchNote, deleteNote, updateCategory, addContentDetails, markOpened, retryNote } from "@/lib/api";
 import { useAccessToken } from "@/lib/use-access-token";
 import { EVIDENCE_NOTES } from "@/lib/memory";
 import NoteMemory from "./NoteMemory";
+import NoteCollections from "./NoteCollections";
 import { Note } from "@/types";
 import JobStatusBadge from "./JobStatusBadge";
 import NoteCover, { coverCandidates } from "./NoteCover";
@@ -18,7 +19,7 @@ import TranscriptViewer from "./TranscriptViewer";
 import KeyFrameGallery from "./KeyFrameGallery";
 import { useRouter } from "next/navigation";
 
-import { CATEGORIES, CONTENT_TYPES, clipDuration, formatOffset, getContentDetails, sourceDate } from "@/lib/content-details";
+import { CATEGORIES, CONTENT_TYPES, clipDuration, formatOffset, getContentDetails, placeMapsUrl, sourceDate } from "@/lib/content-details";
 
 function Section({ title, children, defaultOpen = true }: {
   title: string;
@@ -92,7 +93,8 @@ export default function NoteDetailPage({ noteId, user }: Props) {
         lastStatus.current = updated.status;
         if (updated.status === "done" && before !== "done") { loadNote(); toast.success("Processing complete!"); }
         else setNote((prev) => (prev
-          ? { ...prev, ...updated, note_tags: prev.note_tags, note_frames: prev.note_frames } : null));
+          ? { ...prev, ...updated, note_tags: prev.note_tags, note_frames: prev.note_frames,
+              note_collections: prev.note_collections } : null));
       })
       .subscribe();
     return () => { supabase.removeChannel(channel); };
@@ -272,6 +274,11 @@ export default function NoteDetailPage({ noteId, user }: Props) {
               {CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
           </div>
+
+          {token && (
+            <NoteCollections token={token} note={note}
+              onChange={(note_collections) => setNote((prev) => (prev ? { ...prev, note_collections } : prev))} />
+          )}
         </div>
 
         {/* Clip length, source date and vault save time are different. */}
@@ -332,22 +339,38 @@ export default function NoteDetailPage({ noteId, user }: Props) {
             {details.type === "massage" && (
               <p className="text-xs text-[#6B6560] mb-4">Describes the demonstration and the source’s cautions. Not medical advice.</p>
             )}
+            {details.type === "product" && (
+              <p className="text-xs text-[#6B6560] mb-4">Prices and shops are as shown in the clip and may have changed.</p>
+            )}
             <div className="grid gap-5 sm:grid-cols-2">
               {details.fields.map(({ key, label, items }) => (
                 <div key={key}>
                   <h3 className="text-xs font-black uppercase tracking-wider mb-2">{label}</h3>
                   <ol className="space-y-2">
-                    {items.map(({ text, timestamp_seconds }, index) => (
-                      <li key={index} className="flex gap-2 text-sm">
-                        {key === "steps" && <span className="font-bold">{index + 1}.</span>}
-                        {typeof timestamp_seconds === "number" && Number.isFinite(timestamp_seconds) && timestamp_seconds >= 0 && (
-                          <span className="shrink-0 mt-0.5 bg-[#E0DCD4] h-fit px-1.5 text-[11px] font-bold">
-                            {formatOffset(timestamp_seconds)}
+                    {items.map(({ text, timestamp_seconds }, index) => {
+                      const mapsUrl = details.type === "travel" && key === "places" ? placeMapsUrl(text) : null;
+                      return (
+                        <li key={index} className="flex gap-2 text-sm">
+                          {key === "steps" && <span className="font-bold">{index + 1}.</span>}
+                          {typeof timestamp_seconds === "number" && Number.isFinite(timestamp_seconds) && timestamp_seconds >= 0 && (
+                            <span className="shrink-0 mt-0.5 bg-[#E0DCD4] h-fit px-1.5 text-[11px] font-bold">
+                              {formatOffset(timestamp_seconds)}
+                            </span>
+                          )}
+                          <span>
+                            {text}
+                            {mapsUrl && (
+                              <a href={mapsUrl} target="_blank" rel="noopener noreferrer"
+                                className="ml-2 inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-[#E85234] border-b border-[#E85234] whitespace-nowrap">
+                                <MapPin className="h-3 w-3" aria-hidden="true" />
+                                Open in Google Maps
+                                <span className="sr-only"> (opens in a new tab)</span>
+                              </a>
+                            )}
                           </span>
-                        )}
-                        <span>{text}</span>
-                      </li>
-                    ))}
+                        </li>
+                      );
+                    })}
                   </ol>
                 </div>
               ))}

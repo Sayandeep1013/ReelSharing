@@ -17,8 +17,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from database import supabase
-from routes import notes
+from routes import collections, notes
 from routes.memory import _load_memory
+from services import collections as collection_store
 from services.memory import advance_visit, parse_ts, utcnow
 from services.processor import sweep_stale_jobs
 
@@ -30,8 +31,11 @@ SYNC_COLUMNS = (
     "error_message, error_code, category, summary, key_points, important_moments, visible_text, "
     "review_questions, resources, intent, next_actions, user_state, open_count, last_opened_at, remind_at, "
     "evidence, metadata, ai_keys, created_at, updated_at, note_tags(tag, source), "
-    "note_frames(frame_index, timestamp_seconds, public_url, description)"
+    "note_frames(frame_index, timestamp_seconds, public_url, description), note_collections(collection_id)"
 )
+# Collection-level ops: note_id is ignored (the phone sends "").
+COLLECTION_OPS = ("collection_create", "collection_rename", "collection_delete")
+GONE = (notes.NOTE_NOT_FOUND, collection_store.COLLECTION_NOT_FOUND)
 DEFAULT_LIMIT, MAX_LIMIT = 200, 500
 OVERLAP = timedelta(minutes=2)  # a transaction that committed late is still pulled next time
 MAX_OPS = 50
@@ -79,7 +83,7 @@ def _visit_memory(user_id: str, now: datetime, visit: bool) -> dict:
 
 
 @router.get("/changes")
-def changes(authorization: str = Header(...), cursor: Optional[str] = None,
+def changes(background_tasks: BackgroundTasks, authorization: str = Header(...), cursor: Optional[str] = None,
             limit: int = DEFAULT_LIMIT, visit: bool = False):
     user_id = notes._get_user_id(authorization)
     started = utcnow()
@@ -110,8 +114,12 @@ def changes(authorization: str = Header(...), cursor: Optional[str] = None,
             tombstones = tombstones.gte("deleted_at", _iso(since))
         deleted = [row["note_id"] for row in tombstones.execute().data or []]
 
+    if visit:
+        collection_store.start_backfill(user_id, background_tasks)  # file saves that have no collection yet
+    # The whole list on every page: it is small, and the phone simply replaces its copy.
     return {"notes": rows, "deleted": deleted, "cursor": next_cursor, "more": more,
-            "memory": _visit_memory(user_id, started, visit)}
+            "memory": _visit_memory(user_id, started, visit),
+            "collections": collection_store.list_collections(user_id)}
 
 
 class Op(BaseModel):
@@ -136,6 +144,13 @@ def _action_id(args: dict) -> str:
     return action_id
 
 
+def _collection_id(args: dict) -> str:
+    collection_id = args.get("collection_id")
+    if not _is_uuid(collection_id):
+        raise _bad("collection_id must be a collection's id")
+    return collection_id
+
+
 def _apply(user_id: str, op: Op, background_tasks: BackgroundTasks):
     args, note_id = op.args or {}, op.note_id
     if op.type == "opened":
@@ -157,6 +172,25 @@ def _apply(user_id: str, op: Op, background_tasks: BackgroundTasks):
         notes.do_delete_note(user_id, note_id)
     elif op.type == "retry":
         notes.do_retry(user_id, note_id, background_tasks)
+    elif op.type == "collection_add":
+        name = args.get("name")
+        if not _is_uuid(args.get("collection_id")) and not (isinstance(name, str) and name.strip()):
+            raise _bad("collection_id or name is required")
+        collections.do_note_add(user_id, note_id, args.get("collection_id"), name if isinstance(name, str) else None)
+    elif op.type == "collection_remove":
+        collections.do_note_remove(user_id, note_id, _collection_id(args))
+    elif op.type == "collection_create":
+        name = args.get("name")
+        if not isinstance(name, str) or not collection_store.normalize_name(name):
+            raise _bad("name is required")
+        # A same-named collection already there counts as applied: nothing more is made.
+        collections.do_create(user_id, name, args.get("emoji"), collection_id=_collection_id(args))
+    elif op.type == "collection_rename":
+        if not isinstance(args.get("name"), str):
+            raise _bad("name is required")
+        collections.do_update(user_id, _collection_id(args), {"name": args["name"]})
+    elif op.type == "collection_delete":
+        collections.do_delete(user_id, _collection_id(args))
     else:
         raise _bad(f"Unknown operation type: {op.type[:40]}")
 
@@ -174,13 +208,14 @@ def _record(user_id: str, op_id: str):
 def _run(user_id: str, op: Op, applied: set[str], background_tasks: BackgroundTasks) -> dict:
     if op.id in applied:
         return {"id": op.id, "outcome": "duplicate"}
-    if not _is_uuid(op.note_id):
+    if op.type not in COLLECTION_OPS and not _is_uuid(op.note_id):
         return {"id": op.id, "outcome": "rejected", "detail": "note_id must be a save's id"}
     try:
         _apply(user_id, op, background_tasks)
     except HTTPException as e:
-        gone = e.status_code == 404 and e.detail == notes.NOTE_NOT_FOUND
-        return {"id": op.id, "outcome": "gone" if gone else "rejected", "detail": str(e.detail)}
+        gone = e.status_code == 404 and e.detail in GONE
+        detail = e.detail.get("message", "") if isinstance(e.detail, dict) else str(e.detail)
+        return {"id": op.id, "outcome": "gone" if gone else "rejected", "detail": detail}
     _record(user_id, op.id)
     applied.add(op.id)
     return {"id": op.id, "outcome": "applied"}

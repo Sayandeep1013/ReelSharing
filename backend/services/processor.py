@@ -24,7 +24,8 @@ from services.content_details import DETAILS_KEY, media_duration
 from services.note_cover import choose_note_cover
 from services.memory import STALE_JOB_AFTER, summary_chunk_text, utcnow
 from services import (
-    ai_keys, downloader, extractor, transcriber, vision, embedder, summarizer, researcher, youtube, page_reader,
+    ai_keys, collections, downloader, extractor, transcriber, vision, embedder, summarizer, researcher, youtube,
+    page_reader,
 )
 
 logger = logging.getLogger(__name__)
@@ -159,6 +160,29 @@ async def _save_tags_to_db(note_id: str, ai_tags: list[str]):
             await _db(lambda: supabase.table("note_tags").upsert(rows, on_conflict="note_id,tag").execute())
         except Exception as e:
             logger.error("[%s] ✗ Tag insert FAILED: %s", note_id[:8], e)
+
+
+async def _collections_rule(note_id: str, user_id: str | None) -> str | None:
+    """What the summary prompt says about the user's collections (None: couldn't read them)."""
+    if not user_id:
+        return None
+    try:
+        return collections.prompt_rule(await _db(lambda: collections.list_collections(user_id)))
+    except Exception as e:
+        logger.error("[%s] ✗ Couldn't read collections: %s", note_id[:8], e)
+        return None
+
+
+async def _file_in_collections(note_id: str, user_id: str | None, picks):
+    """After the note is saved. Never fails the note; a retry doesn't add rows twice."""
+    names = collections.clean_names(picks)
+    if not user_id or not names:
+        return
+    try:
+        ids = await _db(lambda: collections.assign(user_id, note_id, names, added_by="ai"))
+        logger.info("[%s] Collections: %s (%d)", note_id[:8], ", ".join(names), len(ids))
+    except Exception as e:
+        logger.error("[%s] ✗ Filing in collections FAILED: %s", note_id[:8], e)
 
 
 async def _analyze_video(note_id: str, video_path: str, work_dir: str) -> tuple[list[dict], list[dict]]:
@@ -405,6 +429,7 @@ async def _run(note_id: str, url: str | None, local_video_path: str | None, keys
         await _status(note_id, "summarizing", "Generating AI summary and next steps...")
         structured = await summarizer.generate_structured_note(
             metadata=metadata, transcript=transcript_segments, frames=uploaded_frames, page_text=page_text,
+            collections_rule=await _collections_rule(note_id, keys.user_id),
         )
         _step_done(note_id, "Summarization", t)
 
@@ -445,6 +470,7 @@ async def _run(note_id: str, url: str | None, local_video_path: str | None, keys
             **final,
         )
         await save_summary_embedding(note_id, final)
+        await _file_in_collections(note_id, keys.user_id, structured.get("collections"))
 
         logger.info("[%s] ✓✓ PIPELINE COMPLETE in %.1fs (evidence=%s)",
                     note_id[:8], time.monotonic() - pipeline_start, evidence)

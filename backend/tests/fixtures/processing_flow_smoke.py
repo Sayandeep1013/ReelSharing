@@ -65,8 +65,9 @@ class Query:
         self.operation, self.args = "insert", args
         return self
 
-    def upsert(self, args, on_conflict=None, **kwargs):
+    def upsert(self, args, on_conflict=None, ignore_duplicates=False, **kwargs):
         self.operation, self.args, self.conflict = "insert", args, on_conflict
+        self.keep_existing = ignore_duplicates  # ON CONFLICT DO NOTHING
         return self
 
     def delete(self):
@@ -118,10 +119,24 @@ class Query:
         table = self.db.tables[self.name]
         if self.operation == "insert":
             rows = [copy.deepcopy(x) for x in self.args] if isinstance(self.args, list) else [copy.deepcopy(self.args)]
+            inserted = []
             for row in rows:
                 if self.conflict:  # upsert: replace the row with the same conflict key
                     keys = self.conflict.split(",")
+                    if getattr(self, "keep_existing", False) and any(
+                            all(old.get(k) == row.get(k) for k in keys) for old in table):
+                        continue
                     table[:] = [old for old in table if any(old.get(k) != row.get(k) for k in keys)]
+                if self.name == "collections":  # the primary key and uq_collections_user_name
+                    key = (row["user_id"], row["name"].strip().lower())
+                    if any(old["id"] == row.get("id") or (old["user_id"], old["name"].strip().lower()) == key
+                           for old in table):
+                        raise ValueError("duplicate key value violates unique constraint")
+                    row.setdefault("source", "ai"); row.setdefault("emoji", None); row.setdefault("description", None)
+                    row.setdefault("created_at", self.db.tick()); row.setdefault("updated_at", row["created_at"])
+                if self.name == "note_collections":
+                    row.setdefault("added_by", "ai"); row.setdefault("created_at", self.db.tick())
+                inserted.append(row)
                 if self.name == "notes":
                     row.setdefault("user_state", "new"); row.setdefault("open_count", 0)
                     row.setdefault("next_actions", []); row.setdefault("evidence", "video")
@@ -129,13 +144,17 @@ class Query:
                 row.setdefault("id", str(uuid.uuid4()))
                 table.append(row)
                 if self.name == "notes": self.db.transitions.setdefault(row["id"], []).append(row["status"])
-            self.db.touch_parents(self.name, rows)
-            return NS(data=copy.deepcopy(rows))
+            self.db.touch_parents(self.name, inserted)
+            return NS(data=copy.deepcopy(inserted))
         rows = [row for row in table
                 if all(test(row if field is None else row.get(field)) for field, test in self.filters)]
         if self.operation == "delete":
             table[:] = [row for row in table if row not in rows]
             self.db.touch_parents(self.name, rows)
+            # ON DELETE CASCADE to note_collections (which touches the saves in it)
+            column = {"notes": "note_id", "collections": "collection_id"}.get(self.name)
+            if column and rows:
+                Query(self.db, "note_collections").in_(column, [row["id"] for row in rows]).delete().execute()
             if self.name == "notes":  # the notes_record_deleted trigger
                 for row in rows:
                     Query(self.db, "deleted_notes").upsert({"user_id": row["user_id"], "note_id": row["id"],
@@ -144,22 +163,30 @@ class Query:
         if self.operation == "update":
             for row in rows:
                 row.update(copy.deepcopy(self.args))
-                if self.name == "notes":
-                    row["updated_at"] = self.db.tick()  # the notes_updated_at trigger
-                    if "status" in self.args: self.db.transitions[row["id"]].append(row["status"])
+                if self.name in ("notes", "collections"):
+                    row["updated_at"] = self.db.tick()  # the *_updated_at triggers
+                if self.name == "notes" and "status" in self.args:
+                    self.db.transitions[row["id"]].append(row["status"])
             self.db.touch_parents(self.name, rows)
             return NS(data=copy.deepcopy(rows))
         for field, desc in reversed(self.orders):
             rows.sort(key=lambda row, f=field: (row.get(f) is None, compare_key(f, row.get(f))), reverse=desc)
+        links = self.db.tables["note_collections"]
         if self.name == "notes":
             rows = [{**row, "note_frames": [frame for frame in self.db.tables["note_frames"] if frame["note_id"] == row["id"]],
-                "note_tags": [tag for tag in self.db.tables["note_tags"] if tag["note_id"] == row["id"]]} for row in rows]
+                "note_tags": [tag for tag in self.db.tables["note_tags"] if tag["note_id"] == row["id"]],
+                "note_collections": [{"collection_id": link["collection_id"]} for link in links
+                                     if link["note_id"] == row["id"]]} for row in rows]
+        if self.name == "collections":  # note_collections(count)
+            rows = [{**row, "note_collections": [{"count": sum(link["collection_id"] == row["id"] for link in links)}]}
+                    for row in rows]
         return NS(data=copy.deepcopy((rows[0] if rows else None) if self.one else rows[:self.take]))
 
 class FakeSupabase:
     def __init__(self):
         self.tables = {key: [] for key in ("notes", "note_frames", "note_tags", "note_embeddings", "user_memory",
-                                           "user_ai_keys", "user_ai_usage", "deleted_notes", "applied_ops")}
+                                           "user_ai_keys", "user_ai_usage", "deleted_notes", "applied_ops",
+                                           "collections", "note_collections")}
         self.free_reels_left = 5   # claim_free_reel allowance in this fixture
         self.own_keys = {}         # user_id -> [{provider, secret, status}] as get_user_ai_keys returns
         self.uploaded, self.transitions = {}, {}
@@ -171,8 +198,8 @@ class FakeSupabase:
         self.clock += timedelta(milliseconds=1)
         return self.clock.isoformat()
 
-    def touch_parents(self, name, rows):  # the note_tags / note_frames touch triggers
-        if name in ("note_tags", "note_frames"):
+    def touch_parents(self, name, rows):  # the note_tags / note_frames / note_collections touch triggers
+        if name in ("note_tags", "note_frames", "note_collections"):
             ids = {row.get("note_id") for row in rows}
             for note in self.tables["notes"]:
                 if note["id"] in ids: note["updated_at"] = self.tick()
@@ -224,7 +251,7 @@ class ReelEndToEnd(unittest.TestCase):
         self.db = FakeSupabase()
         self.client = TestClient(app)
         self.headers = {"Authorization": "Bearer u1"}
-        for module in (notes, process, processor, memory, ai_keys):
+        for module in (notes, process, processor, memory, ai_keys, collections, collections_routes):
             p = patch.object(module, "supabase", self.db)
             p.start(); self.addCleanup(p.stop)
         self.work = tempfile.TemporaryDirectory()
@@ -546,6 +573,7 @@ class ReelEndToEnd(unittest.TestCase):
                                  params={"url": "https://www.instagram.com/reel/fixture7/"})
         self.assertEqual(r.json()["ai"]["mode"], "own")
         row = self.client.get(f"/notes/{r.json()['note_id']}", headers=self.headers).json()
+        self.assertEqual(len(seen), 1)  # a rejected key is never retried as a bad reply
         self.assertEqual(seen[0].source, "own")
         self.assertEqual(seen[0].groq, "gsk_own_fixture_key_1234")
         self.assertIsNone(seen[0].jina)  # the app's Jina key is never lent to an own-key job
@@ -556,6 +584,79 @@ class ReelEndToEnd(unittest.TestCase):
         self.assertEqual(self.db.tables["user_ai_keys"][0]["status"], "invalid")
         overview = self.client.get("/account/ai", headers=self.headers).json()
         self.assertNotIn("gsk_own_fixture_key_1234", json.dumps(overview))
+
+    def test_pipeline_files_the_save_in_collections_once(self):
+        self.fixture_providers()
+        self.db.table("collections").insert({"user_id": "u1", "name": "Recipe", "source": "user"}).execute()
+        prompts = []
+
+        async def llm(**kwargs):
+            prompts.append(kwargs["messages"][1]["content"])
+            result = {"title": "Apple recipe", "category": "Other", "summary": "A test recipe.", "key_points": ["Add apples"],
+                      "suggested_tags": ["Cooking"], "collections": ["recipes ", "apple desserts", "Recipes"]}
+            return NS(choices=[NS(message=NS(content=json.dumps(result)))])
+
+        media = AsyncMock(return_value=(str(self.clip), {"title": "Fixture", "duration": 6, "platform": "instagram"}))
+        with patch.object(processor.downloader, "download_from_url", media), \
+                patch.object(processor.summarizer, "_complete", llm):
+            nid = self.client.post("/process/url", headers=self.headers,
+                                   params={"url": "https://www.instagram.com/reel/fixture-col/"}).json()["note_id"]
+            row = self.client.get(f"/notes/{nid}", headers=self.headers).json()
+            self.assertEqual(row["status"], "done", row.get("error_message"))
+            self.assertIn('"collections": ["1-2 short names (1-3 words)"]', prompts[0])
+            self.assertIn("The user already has these collections: Recipe. Reuse one when it fits.", prompts[0])
+            names = {c["id"]: c["name"] for c in self.db.tables["collections"]}
+            # "recipes " reuses "Recipe"; "apple desserts" is new, and made by the AI.
+            self.assertEqual(sorted(names.values()), ["Apple desserts", "Recipe"])
+            self.assertEqual(sorted(names[c["collection_id"]] for c in row["note_collections"]), ["Apple desserts", "Recipe"])
+            self.assertEqual({c["name"]: c["source"] for c in self.db.tables["collections"]},
+                             {"Recipe": "user", "Apple desserts": "ai"})
+            # Running the pipeline again (a retry) adds nothing twice.
+            next(n for n in self.db.tables["notes"] if n["id"] == nid)["status"] = "failed"
+            self.assertEqual(self.client.post(f"/notes/{nid}/retry", headers=self.headers).status_code, 200)
+        self.assertIn("Apple desserts", prompts[1])
+        self.assertEqual(len(self.db.tables["collections"]), 2)
+        self.assertEqual(len(self.db.tables["note_collections"]), 2)
+        listed = self.client.get("/collections", headers=self.headers).json()["collections"]
+        self.assertEqual([(c["name"], c["count"]) for c in listed], [("Apple desserts", 1), ("Recipe", 1)])
+
+    def test_summary_retries_once_on_a_bad_reply(self):
+        self.fixture_providers()
+        fixture_llm = processor.summarizer._complete
+
+        class ProviderError(Exception):
+            def __init__(self, status, message=""):
+                super().__init__(message)
+                self.status_code = status
+
+        def reply(text): return NS(choices=[NS(message=NS(content=text))])
+        cases = [
+            ("json_validate_failed", [ProviderError(400, "Error code: 400 - {'error': {'code': 'json_validate_failed'}}"),
+                                      None], "done", 2),
+            ("empty reply", [reply(""), None], "done", 2),
+            ("cut off twice", [reply('{"title": "Ap'), reply('{"title"')], "failed", 2),
+            ("rate limit", [ProviderError(429), None], "failed", 1),
+        ]
+        media = AsyncMock(return_value=(str(self.clip), {"title": "Fixture", "duration": 6, "platform": "instagram"}))
+        for n, (label, script, status, calls) in enumerate(cases):
+            seen = []
+
+            async def llm(**kwargs):
+                step = script[len(seen)]
+                seen.append(step)
+                if step is None:
+                    return await fixture_llm(**kwargs)
+                if isinstance(step, Exception):
+                    raise step
+                return step
+
+            with self.subTest(label), patch.object(processor.downloader, "download_from_url", media), \
+                    patch.object(processor.summarizer, "_complete", llm):
+                nid = self.client.post("/process/url", headers=self.headers,
+                                       params={"url": f"https://www.instagram.com/reel/fixture-retry{n}/"}).json()["note_id"]
+                row = self.client.get(f"/notes/{nid}", headers=self.headers).json()
+                self.assertEqual((row["status"], len(seen)), (status, calls), row.get("error_message"))
+        self.assertEqual(row["error_code"], "ai_key_limited")  # a 429 keeps its key-problem mapping
 
     def test_auth_and_request_validation_before_queue(self):
         params = {"url":"https://www.instagram.com/reel/fixture3/"}
@@ -574,7 +675,7 @@ class LocalFirstSync(unittest.TestCase):
         self.db = FakeSupabase()
         self.client = TestClient(app)
         self.headers = {"Authorization": "Bearer u1"}
-        for module in (notes, process, processor, memory, ai_keys, sync):
+        for module in (notes, process, processor, memory, ai_keys, sync, collections, collections_routes):
             p = patch.object(module, "supabase", self.db)
             p.start(); self.addCleanup(p.stop)
         p = patch.object(sync, "utcnow", lambda: self.db.clock)  # one clock for the server and the fake database
@@ -704,6 +805,268 @@ class LocalFirstSync(unittest.TestCase):
         self.assertEqual(self.client.post("/sync/ops", headers=self.headers, json={"ops": too_many}).status_code, 422)
         self.assertEqual(self.client.post("/sync/ops", json={"ops": []}).status_code, 422)
 
+class LivingCollections(unittest.TestCase):
+    """Collections routes, the command box, organizing old saves and collection sync ops (docs/collections.md)."""
+    def setUp(self):
+        self.db = FakeSupabase()
+        self.client = TestClient(app)
+        self.headers = {"Authorization": "Bearer u1"}
+        for module in (notes, process, processor, memory, ai_keys, sync, collections, collections_routes):
+            p = patch.object(module, "supabase", self.db)
+            p.start(); self.addCleanup(p.stop)
+        p = patch.object(sync, "utcnow", lambda: self.db.clock)
+        p.start(); self.addCleanup(p.stop)
+        collections._organizing.clear(); collections._organized.clear()  # per-process guards
+        self.prompts = []
+
+    def add_note(self, user="u1", **fields):
+        # intent set: the memory-layer backfill (also started by a visit) stays out of these tests
+        row = {"user_id": user, "status": "done", "title": "Saved", "category": "Other", "intent": "learn",
+               "original_url": "https://www.instagram.com/reel/x/"}
+        return self.db.table("notes").insert({**row, **fields}).execute().data[0]["id"]
+
+    def own_key(self, user="u1"):
+        self.db.own_keys[user] = [{"provider": "groq", "secret": "gsk_own_fixture_key_1234", "status": "ok"}]
+
+    def fake_llm(self, answer):
+        """answer(prompt, refs) -> the JSON reply; refs maps a save's title to its n<i> ref in the prompt."""
+        async def llm(**kwargs):
+            prompt = kwargs["messages"][-1]["content"]
+            self.prompts.append(prompt)
+            refs = {}
+            for line in prompt.splitlines():
+                parts = [part.strip() for part in line.split("|")]
+                if len(parts) == 4 and parts[0][:1] == "n" and parts[0][1:].isdigit():
+                    refs[parts[1]] = parts[0]
+            return NS(choices=[NS(message=NS(content=json.dumps(answer(prompt, refs))))])
+        p = patch.object(processor.summarizer, "_complete", llm)
+        p.start(); self.addCleanup(p.stop)
+
+    def names(self, user="u1"):
+        return sorted(c["name"] for c in self.db.tables["collections"] if c["user_id"] == user)
+
+    def links(self, note_id):
+        return sorted(l["collection_id"] for l in self.db.tables["note_collections"] if l["note_id"] == note_id)
+
+    def test_rest_routes(self):
+        nid = self.add_note()
+        made = self.client.post("/collections", headers=self.headers, json={"name": "  goa   trip "})
+        self.assertEqual(made.status_code, 200, made.text)
+        goa = made.json()
+        self.assertEqual((goa["name"], goa["source"], goa["count"]), ("Goa trip", "user", 0))
+        clash = self.client.post("/collections", headers=self.headers, json={"name": "Goa trips"})
+        self.assertEqual(clash.status_code, 409)
+        self.assertEqual(clash.json()["detail"]["collection"]["id"], goa["id"])
+        self.assertIn("message", clash.json()["detail"])
+
+        added = self.client.post(f"/notes/{nid}/collections", headers=self.headers, json={"collection_id": goa["id"]})
+        self.assertEqual(added.json(), {"collection_ids": [goa["id"]]})
+        self.client.post(f"/notes/{nid}/collections", headers=self.headers, json={"collection_id": goa["id"]})
+        self.assertEqual(len(self.db.tables["note_collections"]), 1)  # adding twice is one row
+        by_name = self.client.post(f"/notes/{nid}/collections", headers=self.headers, json={"name": "weeknight dinners"})
+        self.assertEqual(len(by_name.json()["collection_ids"]), 2)
+        dinners = next(c for c in self.db.tables["collections"] if c["name"] == "Weeknight dinners")
+        self.assertEqual(self.client.post(f"/notes/{nid}/collections", headers=self.headers, json={}).status_code, 400)
+
+        # No trailing slash: a 307 would drop the Authorization header cross-origin.
+        listed = self.client.get("/collections", headers=self.headers, follow_redirects=False)
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual([(c["name"], c["count"]) for c in listed.json()["collections"]],
+                         [("Goa trip", 1), ("Weeknight dinners", 1)])
+        self.assertEqual(self.client.get("/collections/", headers=self.headers).status_code, 200)
+        self.assertEqual(sorted(c["collection_id"] for c in self.client.get(f"/notes/{nid}", headers=self.headers)
+                                .json()["note_collections"]), sorted([goa["id"], dinners["id"]]))
+        self.assertEqual(self.client.get("/notes/", headers=self.headers).json()["notes"][0]["note_collections"][0].keys(),
+                         {"collection_id"})
+
+        other = {"Authorization": "Bearer u2"}
+        self.assertEqual(self.client.get("/collections", headers=other).json(), {"collections": []})
+        self.assertEqual(self.client.post(f"/notes/{nid}/collections", headers=other, json={"name": "Mine"}).status_code, 404)
+        self.assertEqual(self.client.delete(f"/collections/{goa['id']}", headers=other).status_code, 404)
+
+        rename = self.client.patch(f"/collections/{goa['id']}", headers=self.headers, json={"name": "weeknight dinner"})
+        self.assertEqual(rename.status_code, 409)
+        self.assertEqual(rename.json()["detail"]["collection"]["name"], "Weeknight dinners")
+        edited = self.client.post(f"/collections/{goa['id']}", headers=self.headers,
+                                  json={"name": "Goa 2027", "emoji": "🌴"}).json()  # POST alias used by Android
+        self.assertEqual((edited["name"], edited["emoji"], edited["count"]), ("Goa 2027", "🌴", 1))
+        self.assertEqual(self.client.patch(f"/collections/{uuid.uuid4()}", headers=self.headers, json={"name": "X"}).status_code, 404)
+        self.assertEqual(self.client.patch("/collections/not-an-id", headers=self.headers, json={"name": "X"}).status_code, 404)
+
+        removed = self.client.delete(f"/notes/{nid}/collections/{goa['id']}", headers=self.headers)
+        self.assertEqual(removed.json(), {"collection_ids": [dinners["id"]]})
+        self.assertEqual(self.client.delete(f"/collections/{dinners['id']}", headers=self.headers).json(), {"deleted": True})
+        row = self.client.get(f"/notes/{nid}", headers=self.headers).json()
+        self.assertEqual(row["note_collections"], [])  # the save itself stays
+        self.assertEqual(self.names(), ["Goa 2027"])
+
+    def test_limit_of_80_only_reuses(self):
+        nid = self.add_note()
+        for i in range(collections.MAX_COLLECTIONS):
+            self.db.table("collections").insert({"user_id": "u1", "name": f"Shelf {i}"}).execute()
+        full = self.client.post("/collections", headers=self.headers, json={"name": "Brand new"})
+        self.assertEqual(full.status_code, 409)
+        self.assertEqual(collections.assign("u1", nid, ["Brand new"]), [])
+        self.assertEqual(len(collections.assign("u1", nid, ["shelf 7", "Another"])), 1)
+        self.assertEqual(len(self.db.tables["collections"]), collections.MAX_COLLECTIONS)
+
+    def test_command_applies_checked_operations(self):
+        self.own_key()
+        norma, creamy, beach = (self.add_note(title=t, category=c) for t, c in
+                                (("Pasta alla norma", "Cooking"), ("Creamy pasta", "Cooking"), ("Goa beaches", "Travel")))
+        recipes = self.client.post("/collections", headers=self.headers, json={"name": "Recipes"}).json()
+        old = self.client.post("/collections", headers=self.headers, json={"name": "Old stuff"}).json()
+        self.client.post(f"/notes/{norma}/collections", headers=self.headers, json={"collection_id": old["id"]})
+
+        def answer(prompt, refs):
+            return {"reply": "Done!", "operations": [
+                {"op": "create", "name": "goa trip", "emoji": "🌴"},
+                {"op": "add", "collection": "Goa trip", "notes": [refs["Goa beaches"], "n99"]},
+                {"op": "add", "collection": "pasta nights", "notes": [refs["Pasta alla norma"], refs["Creamy pasta"]]},
+                {"op": "rename", "collection": "recipe", "name": "Weeknight dinners"},
+                {"op": "remove", "collection": "Old stuff", "notes": [refs["Pasta alla norma"]]},
+                {"op": "delete", "collection": "old stuff"},
+                {"op": "remove", "collection": "Nope", "notes": [refs["Creamy pasta"]]},
+                {"op": "teleport"},
+            ]}
+        self.fake_llm(answer)
+        r = self.client.post("/collections/command", headers=self.headers, json={"text": "Make a Goa trip collection"})
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()
+        self.assertEqual(body["changes"], [
+            {"op": "create", "collection": "Goa trip"},
+            {"op": "add", "collection": "Goa trip", "count": 1},
+            {"op": "create", "collection": "Pasta nights"},
+            {"op": "add", "collection": "Pasta nights", "count": 2},
+            {"op": "rename", "collection": "Recipes", "to": "Weeknight dinners"},
+            {"op": "remove", "collection": "Old stuff", "count": 1},
+            {"op": "delete", "collection": "Old stuff"},
+        ])
+        self.assertIn("unknown save n99", body["skipped"])
+        self.assertIn('no collection called "Nope"', body["skipped"])
+        self.assertTrue(body["reply"].startswith("Done!") and "Skipped:" in body["reply"])
+        self.assertEqual(self.names(), ["Goa trip", "Pasta nights", "Weeknight dinners"])
+        self.assertEqual([(c["name"], c["count"]) for c in body["collections"]],
+                         [("Pasta nights", 2), ("Goa trip", 1), ("Weeknight dinners", 0)])
+        self.assertEqual(next(c for c in self.db.tables["collections"] if c["name"] == "Goa trip")["emoji"], "🌴")
+        self.assertEqual(next(c for c in self.db.tables["collections"] if c["id"] == recipes["id"])["name"],
+                         "Weeknight dinners")
+        self.assertEqual(len(self.links(beach)), 1)
+        prompt = self.prompts[0]
+        self.assertIn("Recipes | 0", prompt)
+        self.assertIn("| Goa beaches | Travel |", prompt)
+        self.assertIn("REQUEST: Make a Goa trip collection", prompt)
+
+        other = {"Authorization": "Bearer u2"}
+        needs = self.client.post("/collections/command", headers=other, json={"text": "Tidy up"})
+        self.assertEqual(needs.status_code, 402)
+        self.assertEqual(needs.json()["detail"]["code"], "needs_ai_key")
+        self.assertEqual(self.client.post("/collections/organize", headers=other).status_code, 402)
+        self.assertEqual(self.client.post("/collections/command", headers=self.headers, json={"text": "x" * 301}).status_code, 422)
+
+    def test_organize_files_saves_without_a_collection(self):
+        self.own_key()
+        a, b, c = (self.add_note(title=t) for t in ("Goa beaches", "Goa shacks", "Pasta"))
+        self.add_note(title="Broken", status="failed")
+        filed = self.add_note(title="Filed already")
+        self.client.post(f"/notes/{filed}/collections", headers=self.headers, json={"name": "Misc"})
+        picks = {"Goa beaches": ["goa trip"], "Goa shacks": ["Goa trips", "beach food"], "Pasta": ["Pasta nights"]}
+        self.fake_llm(lambda prompt, refs: {"collections": {ref: picks.get(title, []) for title, ref in refs.items()}})
+
+        self.assertEqual(self.client.post("/collections/organize", headers=self.headers).json(), {"queued": 3})
+        self.assertEqual(len(self.prompts), 1)  # one call per batch of up to 40 saves
+        self.assertNotIn("Broken", self.prompts[0])
+        self.assertNotIn("Filed already", self.prompts[0])
+        self.assertIn("Misc", self.prompts[0])  # existing names are offered for reuse
+        self.assertEqual(self.names(), ["Beach food", "Goa trip", "Misc", "Pasta nights"])
+        self.assertEqual(len(self.links(b)), 2)
+        self.assertTrue(self.links(a) and self.links(c))
+        self.assertEqual(self.client.post("/collections/organize", headers=self.headers).json(), {"queued": 0})
+
+        # It also starts by itself when the app opens, once per user per process.
+        late = self.add_note(title="Pasta")
+        self.client.get("/sync/changes", headers=self.headers, params={"visit": "true"})
+        self.assertEqual((len(self.prompts), self.links(late)), (1, []))  # already organized in this process
+        collections._organized.clear()
+        self.client.get("/sync/changes", headers=self.headers)  # plain pulls never start it
+        self.assertEqual(len(self.prompts), 1)
+        self.client.get("/memory/recap", headers=self.headers, params={"visit": "true"})
+        self.assertEqual(len(self.prompts), 2)
+        self.assertEqual(len(self.links(late)), 1)
+        self.client.get("/sync/changes", headers=self.headers, params={"visit": "true"})
+        self.assertEqual(len(self.prompts), 2)
+
+    def pull(self, cursor=None, **params):
+        r = self.client.get("/sync/changes", headers=self.headers, params={**params, **({"cursor": cursor} if cursor else {})})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def push(self, *ops):
+        r = self.client.post("/sync/ops", headers=self.headers, json={"ops": list(ops)})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    @staticmethod
+    def op(kind, note_id="", **args):
+        return {"id": str(uuid.uuid4()), "type": kind, "note_id": note_id, "args": args, "at": "2026-12-11T10:00:00Z"}
+
+    def test_sync_collections_and_ops(self):
+        a, b = self.add_note(), self.add_note()
+        theirs = self.add_note(user="u2")
+        self.db.clock += timedelta(minutes=10)
+        first = self.pull()
+        self.assertEqual(first["collections"], [])
+        self.db.clock += timedelta(minutes=10)
+
+        goa, bars, dup = (str(uuid.uuid4()) for _ in range(3))
+        # Made offline on the phone, then added to, in one batch.
+        batch = [self.op("collection_create", collection_id=goa, name="goa trip", emoji="🌴"),
+                 self.op("collection_add", a, collection_id=goa, name="goa trip")]
+        done = self.push(*batch)
+        self.assertEqual([r["outcome"] for r in done["results"]], ["applied", "applied"])
+        self.assertEqual([n["id"] for n in done["notes"]], [a])
+        self.assertEqual(done["notes"][0]["note_collections"], [{"collection_id": goa}])
+        self.assertEqual([r["outcome"] for r in self.push(*batch)["results"]], ["duplicate", "duplicate"])
+        # Only an add, for a collection the server hasn't seen: made by name with the phone's id.
+        self.assertEqual(self.push(self.op("collection_add", b, collection_id=bars, name="Beach bars"))["results"][0]["outcome"],
+                         "applied")
+        self.assertEqual(self.links(b), [bars])
+        # The same name under another id: nothing more is made; an add by that name lands in the existing one.
+        self.assertEqual(self.push(self.op("collection_create", collection_id=dup, name="Goa trips"))["results"][0]["outcome"],
+                         "applied")
+        self.push(self.op("collection_add", b, collection_id=dup, name="goa trips"))
+        self.assertEqual(self.names(), ["Beach bars", "Goa trip"])
+        self.assertEqual(self.links(b), sorted([bars, goa]))
+
+        later = self.pull(first["cursor"])
+        self.assertEqual({n["id"] for n in later["notes"]}, {a, b})  # adds touched the saves
+        self.assertEqual([(c["name"], c["count"], c["emoji"]) for c in later["collections"]],
+                         [("Goa trip", 2, "🌴"), ("Beach bars", 1, None)])
+
+        results = self.push(
+            self.op("collection_rename", collection_id=goa, name="Goa 2027"),
+            self.op("collection_rename", collection_id=bars, name="goa 2027"),     # clash
+            self.op("collection_remove", a, collection_id=goa),
+            self.op("collection_delete", collection_id=bars),
+            self.op("collection_delete", collection_id=bars),                       # already gone
+            self.op("collection_add", a, collection_id=str(uuid.uuid4())),          # unknown id, no name
+            self.op("collection_add", a),                                           # nothing to add to
+            self.op("collection_create", collection_id="not-an-id", name="X"),
+            self.op("collection_create", collection_id=str(uuid.uuid4()), name=" "),
+            self.op("collection_add", theirs, collection_id=goa),
+            self.op("collection_remove", str(uuid.uuid4()), collection_id=goa),
+            self.op("collection_rename", collection_id=str(uuid.uuid4()), name="Y"),
+        )["results"]
+        self.assertEqual([r["outcome"] for r in results], ["applied", "rejected", "applied", "applied", "gone", "gone",
+                                                          "rejected", "rejected", "rejected", "gone", "gone", "gone"])
+        self.assertEqual(self.names(), ["Goa 2027"])
+        self.assertEqual((self.links(a), self.links(b)), ([], [goa]))
+        self.assertEqual(self.client.get("/sync/changes", headers={"Authorization": "Bearer u2"}).json()["collections"], [])
+        page = self.pull(limit=1)
+        self.assertTrue(page["more"])
+        self.assertEqual([c["name"] for c in page["collections"]], ["Goa 2027"])  # on every page
+        self.assertEqual([c["name"] for c in self.pull(page["cursor"], limit=1)["collections"]], ["Goa 2027"])
+
 if __name__ == "__main__":
     from socket import socket
     # Run only local ASGI, real ffmpeg/OpenCV, and fixtures; block Python network calls.
@@ -715,7 +1078,8 @@ if __name__ == "__main__":
         from fastapi.testclient import TestClient
         from main import app
         from routes import memory, notes, process, sync
-        from services import ai_keys, processor
+        from routes import collections as collections_routes
+        from services import ai_keys, collections, processor
         from services.content_details import DETAILS_KEY
 
         unittest.main(verbosity=2)

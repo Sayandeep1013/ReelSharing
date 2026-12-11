@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { formatDistanceToNow } from "date-fns";
-import { Note } from "@/types";
+import { Collection, Note } from "@/types";
 import JobStatusBadge from "./JobStatusBadge";
 import NoteCover from "./NoteCover";
 import { CONTENT_TYPES, clipDuration, formatOffset, getContentDetails } from "@/lib/content-details";
 import { intentLabel, openActionCount } from "@/lib/memory";
 import { aiKeyHint } from "@/lib/processing-failure";
-import { Globe, Upload, Film, Clock, Video, CheckCircle2, ListTodo } from "lucide-react";
+import { collectionLabel, noteCollectionIds } from "@/lib/collections";
+import { Globe, Upload, Film, Clock, Video, CheckCircle2, ListTodo, Folder } from "lucide-react";
 
 const PLATFORM_ICONS: Record<string, React.ReactNode> = {
   youtube: <Video className="h-3.5 w-3.5 text-[#E85234]" />,
@@ -19,9 +20,13 @@ const PLATFORM_ICONS: Record<string, React.ReactNode> = {
 
 interface Props {
   note: Note;
+  /** Names for the note's collection ids. Ids not in it (stale or not loaded yet) are skipped. */
+  collectionsById?: Map<string, Collection>;
 }
 
-export default function NoteCard({ note }: Props) {
+const MAX_COLLECTIONS_SHOWN = 2;
+
+export default function NoteCard({ note, collectionsById }: Props) {
   const duration = clipDuration(note);
   const details = getContentDetails(note.metadata);
   const tags = (note.note_tags ?? []).slice(0, 3);
@@ -32,6 +37,10 @@ export default function NoteCard({ note }: Props) {
   const unopened = note.status === "done" && (note.user_state ?? "new") === "new";
   const finished = note.user_state === "done" || note.user_state === "archived";
   const keyHint = note.status === "failed" ? aiKeyHint(note.error_code) : null;
+  const inCollections = collectionsById
+    ? noteCollectionIds(note).flatMap((id) => collectionsById.get(id) ?? [])
+    : [];
+  const moreCollections = inCollections.length - MAX_COLLECTIONS_SHOWN;
 
   return (
     <Link href={`/note/${note.id}`}>
@@ -113,6 +122,17 @@ export default function NoteCard({ note }: Props) {
               <JobStatusBadge status={note.status} message={note.status_message} />
             )}
           </div>
+
+          {inCollections.length > 0 && (
+            <p className="flex items-center gap-1 text-[10px] font-bold text-[#8A8580] min-w-0">
+              <Folder className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span className="sr-only">Collections: </span>
+              <span className="truncate">
+                {inCollections.slice(0, MAX_COLLECTIONS_SHOWN).map(collectionLabel).join(" · ")}
+                {moreCollections > 0 && ` +${moreCollections}`}
+              </span>
+            </p>
+          )}
 
           {keyHint && (
             <p className="text-[11px] font-bold text-red-700">{keyHint}</p>

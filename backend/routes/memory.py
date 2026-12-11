@@ -8,7 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Header
 
 from database import supabase
 from routes.notes import _get_user_id
-from services import ai_keys, summarizer
+from services import ai_keys, collections, summarizer
 from services.memory import advance_visit, build_recap, parse_ts, utcnow
 from services.processor import save_summary_embedding, sweep_stale_jobs
 
@@ -42,6 +42,7 @@ def recap(background_tasks: BackgroundTasks, authorization: str = Header(...), v
     if visit:
         since, row = advance_visit(memory, now)
         supabase.table("user_memory").upsert({"user_id": user_id, **row}, on_conflict="user_id").execute()
+        collections.start_backfill(user_id, background_tasks)  # file saves that have no collection yet
     else:
         since = parse_ts((memory or {}).get("previous_visit_at"))
 

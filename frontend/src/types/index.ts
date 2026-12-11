@@ -87,6 +87,40 @@ export interface Note {
   // Bring your own AI key
   error_code?: string | null;
   ai_keys?: "own" | "free" | null;
+  // Living collections. Optional: realtime rows and semantic search results don't carry it.
+  note_collections?: NoteCollectionRef[];
+}
+
+// ── Living collections (docs/collections.md) ─────────────────────────────────
+export interface NoteCollectionRef {
+  collection_id: string;
+}
+
+export interface Collection {
+  id: string;
+  name: string;
+  emoji: string | null;
+  description: string | null;
+  source: "ai" | "user";
+  created_at: string;
+  updated_at: string;
+  /** Number of saves in it. */
+  count: number;
+}
+
+export type CollectionOp = "create" | "rename" | "delete" | "add" | "remove";
+
+/** One applied change from POST /collections/command. Fields past op/collection vary by op. */
+export interface CollectionChange {
+  op: CollectionOp | string;
+  collection: string;
+  [key: string]: unknown;
+}
+
+export interface CollectionCommandResult {
+  reply: string;
+  changes: CollectionChange[];
+  collections: Collection[];
 }
 
 export type AiMode = "own" | "free" | "none";

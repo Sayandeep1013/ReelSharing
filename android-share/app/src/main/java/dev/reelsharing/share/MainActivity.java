@@ -437,6 +437,12 @@ public final class MainActivity extends Activity {
         screen.add(Sheet.stats(this, new int[]{saves, todo, unopened},
                 new String[]{"saves", "to do", "unopened"}), 18);
 
+        // Collections the AI made from what you save (docs/collections.md).
+        if (notes.length() > 0) {
+            screen.add(Sheet.label(this, "Collections", Sheet.TEXT), 30);
+            screen.add(CollectionViews.strip(this, Vault.get(this).collections(), () -> load(false, false)), 12);
+        }
+
         addDue(recap.optJSONArray("due_reminders"));
         addTodos(recap.optJSONArray("open_actions"));
         screen.add(searchBox(), 30);
@@ -610,9 +616,10 @@ public final class MainActivity extends Activity {
         savesBox.removeAllViews();
         JSONArray source = query.isEmpty() ? notes : Vault.get(this).search(query);
         LinearLayout list = Sheet.column(this, 10);
+        java.util.Map<String, String> names = SaveRows.names(Vault.get(this));
         for (int i = 0; source != null && i < source.length(); i++) {
             JSONObject note = source.optJSONObject(i);
-            if (note != null && (!query.isEmpty() || Labels.matches(note, filter))) list.addView(saveRow(note));
+            if (note != null && (!query.isEmpty() || Labels.matches(note, filter))) list.addView(SaveRows.row(this, note, names, this::renderLocal));
         }
         if (list.getChildCount() == 0) {
             String empty = !query.isEmpty() ? "No saves match “" + query + "”."
@@ -628,91 +635,6 @@ public final class MainActivity extends Activity {
     }
 
     /** One save: a framed cover like a film negative, then words. */
-    private View saveRow(JSONObject note) {
-        final String id = note.optString("id");
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(Sheet.px(this, 10), Sheet.px(this, 10), Sheet.px(this, 12), Sheet.px(this, 10));
-        row.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(this, 14), 0, 0));
-        row.setOnClickListener(v -> NoteActivity.open(this, id));
-        row.setOnLongClickListener(v -> {
-            NoteActivity.confirmDelete(this, id, Labels.title(note), this::renderLocal);
-            return true;
-        });
-
-        FrameLayout frame = new FrameLayout(this);
-        frame.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(this, 6), Sheet.px(this, 1), Sheet.LINE));
-        frame.setPadding(Sheet.px(this, 3), Sheet.px(this, 3), Sheet.px(this, 3), Sheet.px(this, 3));
-        ImageView cover = new ImageView(this);
-        cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        cover.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(this, 4), 0, 0));
-        cover.setClipToOutline(true);
-        frame.addView(cover, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        row.addView(frame, new LinearLayout.LayoutParams(Sheet.px(this, 62), Sheet.px(this, 84)));
-        Images.load(cover, Labels.cover(note), Sheet.px(this, 120));
-
-        LinearLayout words = new LinearLayout(this);
-        words.setOrientation(LinearLayout.VERTICAL);
-        words.setPadding(Sheet.px(this, 14), Sheet.px(this, 2), 0, 0);
-
-        String category = note.optString("category", "");
-        String meta = Labels.platform(note.optString("platform", null))
-                + (category.isEmpty() || "null".equals(category) ? "" : "  ·  " + category.toUpperCase(Locale.ROOT));
-        TextView metaView = Sheet.text(this, meta, 10, Sheet.MUTED, Sheet.MONO);
-        metaView.setLetterSpacing(0.1f);
-        metaView.setSingleLine(true);
-        metaView.setEllipsize(TextUtils.TruncateAt.END);
-        words.addView(metaView);
-
-        TextView titleView = Sheet.text(this, Labels.title(note), 16, Sheet.TEXT, Sheet.BOLD);
-        titleView.setMaxLines(2);
-        titleView.setEllipsize(TextUtils.TruncateAt.END);
-        titleView.setPadding(0, Sheet.px(this, 4), 0, 0);
-        words.addView(titleView);
-
-        TextView status = Sheet.text(this, statusLine(note), 12, Sheet.MUTED, Sheet.MONO);
-        status.setSingleLine(true);
-        status.setEllipsize(TextUtils.TruncateAt.END);
-        status.setPadding(0, Sheet.px(this, 6), 0, 0);
-        words.addView(status);
-
-        row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        if ("done".equals(note.optString("user_state")) || "archived".equals(note.optString("user_state"))) {
-            row.setAlpha(0.55f);
-        }
-        return row;
-    }
-
-    /** Grey status line; only the words you should act on (NEW / FAILED / PROCESSING) are orange. */
-    private static CharSequence statusLine(JSONObject note) {
-        String status = note.optString("status");
-        if ("failed".equals(status)) return signal("FAILED", "  ·  open to retry");
-        if (Labels.inProgress(status)) {
-            String detail = note.optString("status_message", "");
-            return signal("PROCESSING", detail.isEmpty() || "null".equals(detail) ? "…" : "  ·  " + detail);
-        }
-        StringBuilder line = new StringBuilder();
-        boolean fresh = "new".equals(note.optString("user_state"));
-        if (fresh) line.append("● NEW  ");
-        String intent = Labels.intent(note.optString("intent", null));
-        if (!intent.isEmpty()) line.append(intent.toUpperCase(Locale.ROOT));
-        int open = Labels.openActions(note);
-        if (open > 0) line.append(line.length() > 0 ? "  ·  " : "").append(open).append(" TO DO");
-        String state = note.optString("user_state");
-        if ("done".equals(state) || "archived".equals(state)) {
-            line.append(line.length() > 0 ? "  ·  " : "").append(Labels.state(state).toUpperCase(Locale.ROOT));
-        }
-        if (line.length() == 0) return "SAVED";
-        return fresh ? signal("● NEW", line.substring("● NEW".length())) : line.toString();
-    }
-
-    private static CharSequence signal(String loud, String quiet) {
-        android.text.SpannableString text = new android.text.SpannableString(loud + quiet);
-        text.setSpan(new android.text.style.ForegroundColorSpan(Sheet.SIGNAL), 0, loud.length(), 0);
-        return text;
-    }
-
     private View miniRow(String title, String tag, String noteId) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);

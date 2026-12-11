@@ -209,6 +209,18 @@ final class ReelClient {
         return new JSONObject(authorized("POST", API + "/sync/ops", new JSONObject().put("ops", ops)).body);
     }
 
+    // ── Collections (docs/collections.md) ──
+
+    /** "Make a collection for my Goa trip": needs the user's own AI key (402 otherwise). */
+    JSONObject collectionCommand(String text) throws Exception {
+        return new JSONObject(authorized("POST", API + "/collections/command", new JSONObject().put("text", text)).body);
+    }
+
+    /** File every save that has no collection yet, in the background on the server. */
+    JSONObject organizeCollections() throws Exception {
+        return new JSONObject(authorized("POST", API + "/collections/organize", new JSONObject()).body);
+    }
+
     // ── Bring your own AI key (docs/byok.md). Keys go up; only last4 ever comes back. ──
 
     JSONObject aiOverview() throws Exception {

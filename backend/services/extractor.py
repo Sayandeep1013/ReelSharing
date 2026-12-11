@@ -20,7 +20,8 @@ FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 logger.info("FFmpeg binary: %s", FFMPEG)
 
 
-def _extract_audio_sync(video_path: str, output_dir: str) -> str:
+def _extract_audio_sync(video_path: str, output_dir: str) -> str | None:
+    """Audio track as 16 kHz mp3, or None when the video has no audio (silent reels)."""
     audio_path = os.path.join(output_dir, "audio.mp3")
     cmd = [
         FFMPEG, "-y", "-i", video_path,
@@ -31,6 +32,9 @@ def _extract_audio_sync(video_path: str, output_dir: str) -> str:
     result = subprocess.run(cmd, capture_output=True, timeout=120)
     if result.returncode != 0:
         stderr = result.stderr.decode(errors="replace")
+        if "does not contain any stream" in stderr or "matches no streams" in stderr:
+            logger.warning("No audio track in %s: continuing with key frames only", os.path.basename(video_path))
+            return None
         logger.error("FFmpeg audio extraction FAILED (exit %d):\n%s", result.returncode, stderr)
         raise RuntimeError(f"FFmpeg audio extraction failed (exit {result.returncode}): {stderr[:500]}")
 
@@ -123,7 +127,7 @@ def _extract_frames_sync(video_path: str, output_dir: str, max_frames: int = 10)
     return result
 
 
-async def extract_audio(video_path: str, output_dir: str) -> str:
+async def extract_audio(video_path: str, output_dir: str) -> str | None:
     loop = asyncio.get_event_loop()
     return await loop.run_in_executor(_executor, _extract_audio_sync, video_path, output_dir)
 

@@ -46,6 +46,7 @@ public final class NoteActivity extends Activity {
                 .primary("Delete", () -> ReelClient.IO.execute(() -> {
                     try {
                         client.deleteNote(noteId);
+                        VaultCache.forget(activity, noteId);
                         activity.runOnUiThread(() -> {
                             if (activity.isFinishing() || activity.isDestroyed()) return;
                             Toast.makeText(activity, "Deleted", Toast.LENGTH_SHORT).show();
@@ -74,8 +75,66 @@ public final class NoteActivity extends Activity {
             finish();
             return;
         }
-        screen.loading("Opening…");
+        // Open instantly: the copy from the last visit, or at least its title and cover
+        // from the vault list, while the fresh one loads.
+        JSONObject cached = VaultCache.note(this, noteId);
+        if (cached != null) {
+            note = cached;
+            render();
+        } else {
+            showSkeleton(VaultCache.row(this, noteId));
+        }
         load(true);
+    }
+
+    /** The note's shape while it loads; real title and cover when the vault list has them. */
+    private void showSkeleton(JSONObject row) {
+        screen.clear();
+        screen.add(backBar(), 0);
+        String cover = row == null ? null : Labels.cover(row);
+        if (cover != null) {
+            FrameLayout frame = new FrameLayout(this);
+            frame.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(this, 14), Sheet.px(this, 1), Sheet.LINE));
+            frame.setPadding(Sheet.px(this, 4), Sheet.px(this, 4), Sheet.px(this, 4), Sheet.px(this, 4));
+            ImageView image = new ImageView(this);
+            image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            image.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(this, 10), 0, 0));
+            image.setClipToOutline(true);
+            frame.addView(image, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Sheet.px(this, 230)));
+            Images.load(image, cover, getResources().getDisplayMetrics().widthPixels);
+            screen.add(frame, 14);
+        }
+        if (row != null) {
+            TextView meta = Sheet.text(this, Labels.platform(row.optString("platform", null)), 11, Sheet.MUTED, Sheet.MONO);
+            meta.setLetterSpacing(0.1f);
+            screen.add(meta, 18);
+            screen.add(Sheet.text(this, Labels.title(row), 30, Sheet.TEXT, Sheet.HEAD), 6);
+        }
+
+        LinearLayout bones = Sheet.column(this, 0);
+        bones.setContentDescription("Loading this save");
+        if (cover == null) bones.addView(boneAt(Sheet.bone(this, 0, 230, 14), 14));
+        if (row == null) {
+            bones.addView(boneAt(Sheet.bone(this, 90, 9, 3), 18));
+            bones.addView(boneAt(Sheet.boneLines(this, 2, 26, 10, 180), 10));
+        }
+        bones.addView(boneAt(Sheet.boneLines(this, 4, 13, 10, 160), 22));
+        bones.addView(boneAt(Sheet.bone(this, 70, 11, 3), 32));
+        LinearLayout todos = Sheet.column(this, 8);
+        todos.addView(Sheet.bone(this, 0, 48, 12));
+        todos.addView(Sheet.bone(this, 0, 48, 12));
+        bones.addView(boneAt(todos, 12));
+        Sheet.pulse(bones);
+        screen.add(bones, 0);
+    }
+
+    private View boneAt(View view, int topDp) {
+        LinearLayout.LayoutParams params = Sheet.wide(this, topDp);
+        ViewGroup.LayoutParams own = view.getLayoutParams();
+        if (own != null && own.width > 0) params.width = own.width;
+        if (own != null && own.height > 0) params.height = own.height;
+        view.setLayoutParams(params);
+        return view;
     }
 
     @Override protected void onPause() {
@@ -92,9 +151,11 @@ public final class NoteActivity extends Activity {
         if (loading) return;
         loading = true;
         handler.removeCallbacks(poll);
-        ReelClient.IO.execute(() -> {
+        final android.content.Context app = getApplicationContext();
+        ReelClient.FETCH.execute(() -> {
             try {
                 JSONObject fresh = client.note(noteId);
+                VaultCache.saveNote(app, fresh);
                 ui(() -> { loading = false; note = fresh; render(); });
                 if (!openedSent && "done".equals(fresh.optString("status"))) {
                     openedSent = true;
@@ -113,7 +174,11 @@ public final class NoteActivity extends Activity {
             } catch (Exception e) {
                 ui(() -> {
                     loading = false;
-                    if (first) {
+                    if (note != null) {
+                        // Already showing the saved copy: keep it, and say it may be stale.
+                        if (first) toast("Showing your saved copy. Couldn't reach the server.");
+                        else if (Labels.inProgress(note.optString("status"))) handler.postDelayed(poll, POLL_MS * 2);
+                    } else if (first) {
                         screen.clear();
                         screen.add(backBar(), 0);
                         screen.add(Sheet.text(this, "Couldn't open this save", 30, Sheet.TEXT, Sheet.HEAD), 40);

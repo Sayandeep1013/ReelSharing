@@ -1,0 +1,41 @@
+name: Keep the API awake
+
+# Render's free plan puts the API to sleep after 15 minutes without traffic, and the
+# next request (opening the app, sharing a reel) waits 30-60 s for it to boot.
+# A ping every 5 minutes keeps it warm. Free: Actions minutes are free on public repos.
+#
+# Hours: 01:00-18:59 UTC = 06:30-00:30 IST, about 560 instance-hours a month, inside
+# Render's 750 free hours. Pinging around the clock (cron '*/5 * * * *') would use
+# about 744, which only fits if this is the only free Render service on the account.
+#
+# GitHub can start scheduled runs a few minutes late, and turns schedules off after 60
+# days without commits in the repository (re-enable it under Actions if that happens).
+
+on:
+  schedule:
+    - cron: '*/5 1-18 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: keep-api-awake
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    if: github.repository == 'Sayandeep1013/ReelSharing'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Ping /health
+        run: |
+          set -u
+          start=$(date +%s)
+          if curl -fsS --max-time 100 --retry 2 --retry-delay 5 -o /dev/null \
+              https://reelsharing-backend.onrender.com/health; then
+            echo "API awake after $(( $(date +%s) - start ))s"
+          else
+            # Don't fail the run (and email the owner) for one slow wake-up.
+            echo "::warning::API did not answer /health within the time limit"
+          fi

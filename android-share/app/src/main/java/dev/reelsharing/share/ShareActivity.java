@@ -229,17 +229,24 @@ public final class ShareActivity extends Activity {
     }
 
     private void showHome() {
-        display(new Sheet(this).sticker("Your vault", Sheet.SIGNAL)
-                .view(Sheet.spinner(this, "Remembering what you saved…"))
-                .link("Close", this::finish));
-        ReelClient.IO.execute(() -> {
+        // The last recap this phone saw shows at once; a fresh one replaces it if it differs.
+        VaultCache.Vault cached = VaultCache.vault(this);
+        final String shown = cached == null ? null : cached.recap.toString();
+        if (cached != null) {
+            renderHome(cached.recap);
+        } else {
+            display(new Sheet(this).sticker("Your vault", Sheet.SIGNAL)
+                    .view(Sheet.spinner(this, "Remembering what you saved…"))
+                    .link("Close", this::finish));
+        }
+        ReelClient.FETCH.execute(() -> {
             try {
                 JSONObject recap = client.recap();
-                ui(() -> renderHome(recap));
+                ui(() -> { if (!recap.toString().equals(shown)) renderHome(recap); });
             } catch (ReelClient.SignInRequired e) {
                 ui(this::showAccount);
             } catch (Exception e) {
-                ui(() -> renderHome(null));
+                ui(() -> { if (shown == null) renderHome(null); });
             }
         });
     }

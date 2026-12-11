@@ -1,5 +1,7 @@
 package dev.reelsharing.share;
 
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
@@ -16,6 +18,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -348,5 +351,50 @@ final class Sheet {
         gap.setColor(Color.TRANSPARENT);
         column.setDividerDrawable(gap);
         return column;
+    }
+
+    // ── Skeleton loading ───────────────────────────────────────────────────
+
+    /** A placeholder block where text or an image will be. widthDp 0 = full width. */
+    static View bone(Context context, int widthDp, int heightDp, int radiusDp) {
+        View bone = new View(context);
+        bone.setBackground(shape(RAISED, px(context, radiusDp), 0, 0));
+        bone.setLayoutParams(new LinearLayout.LayoutParams(
+                widthDp == 0 ? ViewGroup.LayoutParams.MATCH_PARENT : px(context, widthDp), px(context, heightDp)));
+        bone.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return bone;
+    }
+
+    /** Lines of placeholder text, the last one shorter, like a real paragraph. */
+    static LinearLayout boneLines(Context context, int lines, int heightDp, int gapDp, int lastWidthDp) {
+        LinearLayout column = column(context, gapDp);
+        for (int i = 0; i < lines; i++) {
+            column.addView(bone(context, i == lines - 1 ? lastWidthDp : 0, heightDp, 4));
+        }
+        return column;
+    }
+
+    /**
+     * A slow "breathing" pulse that says the page is alive, not stuck. One animator per
+     * skeleton; it stops when the view leaves the screen. Honours the system
+     * "remove animations" setting (the animator then just holds still).
+     */
+    static void pulse(View view) {
+        ObjectAnimator breathe = ObjectAnimator.ofFloat(view, View.ALPHA, 1f, 0.42f);
+        breathe.setDuration(850);
+        breathe.setRepeatMode(ValueAnimator.REVERSE);
+        breathe.setRepeatCount(ValueAnimator.INFINITE);
+        breathe.setInterpolator(new AccelerateDecelerateInterpolator());
+        view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) {
+                if (!breathe.isStarted()) breathe.start();
+            }
+
+            @Override public void onViewDetachedFromWindow(View v) {
+                breathe.cancel();
+                v.setAlpha(1f);
+            }
+        });
+        if (view.isAttachedToWindow()) breathe.start();
     }
 }

@@ -9,6 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Header
 from pydantic import BaseModel, Field
 
 from database import supabase
+from services import auth_cache
 from services.embedder import get_query_embedding
 from services import summarizer
 from services.content_details import CATEGORIES, DETAILS_KEY, media_duration
@@ -25,11 +26,16 @@ def _get_user_id(authorization: str) -> str:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing or invalid Authorization header")
     token = authorization.split(" ", 1)[1]
+    cached = auth_cache.lookup(token)
+    if cached:
+        return cached
     try:
         user = supabase.auth.get_user(token)
-        return user.user.id
+        user_id = user.user.id
     except Exception:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
+    auth_cache.remember(token, user_id)
+    return user_id
 
 
 def _details_match(note: dict, query: str) -> bool:
@@ -55,7 +61,7 @@ _COMPACT_COLUMNS = (
 
 
 @router.get("/")
-async def list_notes(
+def list_notes(
     authorization: str = Header(...),
     search: Optional[str] = None,
     category: Optional[str] = None,
@@ -143,7 +149,7 @@ async def semantic_search(
 
 
 @router.get("/{note_id}")
-async def get_note(note_id: str, authorization: str = Header(...)):
+def get_note(note_id: str, authorization: str = Header(...)):
     user_id = _get_user_id(authorization)
 
     result = (
@@ -206,7 +212,7 @@ async def add_content_details(note_id: str, authorization: str = Header(...)):
 
 
 @router.delete("/{note_id}")
-async def delete_note(note_id: str, authorization: str = Header(...)):
+def delete_note(note_id: str, authorization: str = Header(...)):
     user_id = _get_user_id(authorization)
 
     # Verify ownership
@@ -222,7 +228,7 @@ async def delete_note(note_id: str, authorization: str = Header(...)):
 
 
 @router.post("/{note_id}/tags")
-async def add_tag(note_id: str, tag: str, authorization: str = Header(...)):
+def add_tag(note_id: str, tag: str, authorization: str = Header(...)):
     user_id = _get_user_id(authorization)
 
     # Verify ownership
@@ -243,7 +249,7 @@ async def add_tag(note_id: str, tag: str, authorization: str = Header(...)):
 
 
 @router.delete("/{note_id}/tags/{tag}")
-async def remove_tag(note_id: str, tag: str, authorization: str = Header(...)):
+def remove_tag(note_id: str, tag: str, authorization: str = Header(...)):
     user_id = _get_user_id(authorization)
 
     check = supabase.table("notes").select("id").eq("id", note_id).eq("user_id", user_id).execute()
@@ -255,7 +261,7 @@ async def remove_tag(note_id: str, tag: str, authorization: str = Header(...)):
 
 
 @router.patch("/{note_id}/category")
-async def update_category(note_id: str, category: str, authorization: str = Header(...)):
+def update_category(note_id: str, category: str, authorization: str = Header(...)):
     user_id = _get_user_id(authorization)
     if category and category not in CATEGORIES:
         raise HTTPException(status_code=400, detail="Unknown category")
@@ -271,7 +277,7 @@ async def update_category(note_id: str, category: str, authorization: str = Head
 # ── Processing recovery ────────────────────────────────────────────────────
 
 @router.post("/{note_id}/retry")
-async def retry_note(note_id: str, background_tasks: BackgroundTasks, authorization: str = Header(...)):
+def retry_note(note_id: str, background_tasks: BackgroundTasks, authorization: str = Header(...)):
     """Re-run a failed link note (blocked fetch, interrupted job, AI outage)."""
     user_id = _get_user_id(authorization)
     note = _owned(note_id, user_id, "status, original_url")
@@ -298,7 +304,7 @@ def _save(note_id: str, user_id: str, fields: dict) -> dict:
 
 
 @router.post("/{note_id}/opened")
-async def mark_opened(note_id: str, authorization: str = Header(...)):
+def mark_opened(note_id: str, authorization: str = Header(...)):
     """Called when the user opens a note: feeds 'never opened' resurfacing."""
     user_id = _get_user_id(authorization)
     note = _owned(note_id, user_id, "user_state, open_count, status")
@@ -316,7 +322,7 @@ class MemoryUpdate(BaseModel):
 
 # POST too: Android's HttpURLConnection cannot send PATCH.
 @router.api_route("/{note_id}/memory", methods=["PATCH", "POST"])
-async def update_memory(note_id: str, body: MemoryUpdate, authorization: str = Header(...)):
+def update_memory(note_id: str, body: MemoryUpdate, authorization: str = Header(...)):
     """Mark done / archived / back to active, and set or clear a reminder."""
     user_id = _get_user_id(authorization)
     _owned(note_id, user_id, "id")
@@ -343,7 +349,7 @@ class ActionUpdate(BaseModel):
 
 
 @router.post("/{note_id}/actions")
-async def add_action(note_id: str, body: ActionCreate, authorization: str = Header(...)):
+def add_action(note_id: str, body: ActionCreate, authorization: str = Header(...)):
     user_id = _get_user_id(authorization)
     note = _owned(note_id, user_id, "next_actions")
     action = new_action(body.text, source="user")
@@ -362,7 +368,7 @@ async def add_action(note_id: str, body: ActionCreate, authorization: str = Head
 
 # POST is accepted too: Android's HttpURLConnection cannot send PATCH.
 @router.api_route("/{note_id}/actions/{action_id}", methods=["PATCH", "POST"])
-async def update_action(note_id: str, action_id: str, body: ActionUpdate, authorization: str = Header(...)):
+def update_action(note_id: str, action_id: str, body: ActionUpdate, authorization: str = Header(...)):
     user_id = _get_user_id(authorization)
     note = _owned(note_id, user_id, "next_actions, user_state")
     actions = list(note.get("next_actions") or [])
@@ -386,7 +392,7 @@ async def update_action(note_id: str, action_id: str, body: ActionUpdate, author
 
 
 @router.delete("/{note_id}/actions/{action_id}")
-async def delete_action(note_id: str, action_id: str, authorization: str = Header(...)):
+def delete_action(note_id: str, action_id: str, authorization: str = Header(...)):
     user_id = _get_user_id(authorization)
     note = _owned(note_id, user_id, "next_actions")
     actions = [a for a in (note.get("next_actions") or []) if not (isinstance(a, dict) and a.get("id") == action_id)]
@@ -395,7 +401,7 @@ async def delete_action(note_id: str, action_id: str, authorization: str = Heade
 
 
 @router.get("/{note_id}/related")
-async def related(note_id: str, authorization: str = Header(...)):
+def related(note_id: str, authorization: str = Header(...)):
     """Other saves about the same thing ('you saved something similar on Nov 3')."""
     user_id = _get_user_id(authorization)
     _owned(note_id, user_id, "id")

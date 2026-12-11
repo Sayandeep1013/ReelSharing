@@ -33,15 +33,24 @@ IN_PROGRESS = ("pending", "downloading", "extracting", "transcribing", "analyzin
                "embedding", "researching", "summarizing")
 
 
-def _update_note(note_id: str, **fields):
+async def _db(operation):
+    """
+    Run a blocking Supabase call on a worker thread. The client is synchronous; calling
+    it straight from the pipeline froze the event loop, so opening the app stalled
+    while a reel was being processed.
+    """
+    return await asyncio.to_thread(operation)
+
+
+async def _update_note(note_id: str, **fields):
     try:
-        supabase.table("notes").update(fields).eq("id", note_id).execute()
+        await _db(lambda: supabase.table("notes").update(fields).eq("id", note_id).execute())
     except Exception as e:
         logger.error("[%s] DB update failed (fields: %s): %s", note_id[:8], list(fields.keys()), e)
 
 
-def _status(note_id: str, status: str, message: str):
-    _update_note(note_id, status=status, status_message=message)
+async def _status(note_id: str, status: str, message: str):
+    await _update_note(note_id, status=status, status_message=message)
     logger.info("[%s] %-14s %s", note_id[:8], status.upper(), message)
 
 
@@ -60,11 +69,11 @@ async def _upload_frame_to_storage(note_id: str, frame: dict) -> dict:
     try:
         with open(path, "rb") as f:
             data = f.read()
-        supabase.storage.from_("frames").upload(
+        await _db(lambda: supabase.storage.from_("frames").upload(
             storage_path,
             data,
             file_options={"content-type": "image/jpeg", "upsert": "true"},
-        )
+        ))
         public_url = supabase.storage.from_("frames").get_public_url(storage_path)
     except Exception as e:
         logger.error("[%s] ✗ Frame upload FAILED (index=%s, path=%s): %s", note_id[:8], frame["index"], path, e)
@@ -87,7 +96,7 @@ async def _save_frames_to_db(note_id: str, frames: list[dict]):
     ]
     if rows:
         try:
-            supabase.table("note_frames").insert(rows).execute()
+            await _db(lambda: supabase.table("note_frames").insert(rows).execute())
             logger.info("[%s] Saved %d frames to DB", note_id[:8], len(rows))
         except Exception as e:
             logger.error("[%s] ✗ note_frames insert FAILED: %s", note_id[:8], e)
@@ -114,7 +123,8 @@ async def _save_embeddings_to_db(note_id: str, transcript: list[dict], frames: l
         embeddings = await embedder.get_embeddings(texts)
         rows = [{**chunk, "embedding": emb} for chunk, emb in zip(chunks, embeddings)]
         for i in range(0, len(rows), 50):
-            supabase.table("note_embeddings").insert(rows[i: i + 50]).execute()
+            batch = rows[i: i + 50]
+            await _db(lambda: supabase.table("note_embeddings").insert(batch).execute())
         logger.info("[%s] Saved %d embeddings to pgvector", note_id[:8], len(rows))
     except Exception as e:
         logger.error("[%s] ✗ Embedding pipeline FAILED: %s", note_id[:8], e)
@@ -127,11 +137,12 @@ async def save_summary_embedding(note_id: str, note: dict):
         return
     try:
         [embedding] = await embedder.get_embeddings([text])
-        supabase.table("note_embeddings").delete().eq("note_id", note_id).eq("chunk_type", "summary").execute()
-        supabase.table("note_embeddings").insert({
+        await _db(lambda: supabase.table("note_embeddings").delete()
+                  .eq("note_id", note_id).eq("chunk_type", "summary").execute())
+        await _db(lambda: supabase.table("note_embeddings").insert({
             "note_id": note_id, "chunk_type": "summary", "chunk_text": text,
             "timestamp_start": None, "timestamp_end": None, "embedding": embedding,
-        }).execute()
+        }).execute())
     except Exception as e:
         logger.error("[%s] ✗ Summary embedding FAILED: %s", note_id[:8], e)
 
@@ -141,7 +152,7 @@ async def _save_tags_to_db(note_id: str, ai_tags: list[str]):
             for tag in ai_tags if isinstance(tag, str) and tag.strip()]
     if rows:
         try:
-            supabase.table("note_tags").upsert(rows, on_conflict="note_id,tag").execute()
+            await _db(lambda: supabase.table("note_tags").upsert(rows, on_conflict="note_id,tag").execute())
         except Exception as e:
             logger.error("[%s] ✗ Tag insert FAILED: %s", note_id[:8], e)
 
@@ -149,22 +160,22 @@ async def _save_tags_to_db(note_id: str, ai_tags: list[str]):
 async def _analyze_video(note_id: str, video_path: str, work_dir: str) -> tuple[list[dict], list[dict]]:
     """Audio transcript + analysed, stored key frames for a local video file."""
     t = _step(note_id, "Extract audio + frames")
-    _status(note_id, "extracting", "Extracting audio and key frames...")
+    await _status(note_id, "extracting", "Extracting audio and key frames...")
     audio_path = await extractor.extract_audio(video_path, work_dir)
     frames = await extractor.extract_frames(video_path, work_dir, max_frames=settings.max_key_frames)
     _step_done(note_id, "Extract", t)
 
     t = _step(note_id, "Whisper transcription")
-    _status(note_id, "transcribing", "Transcribing audio...")
-    transcript = await transcriber.transcribe(audio_path)
+    await _status(note_id, "transcribing", "Transcribing audio...")
+    transcript = await transcriber.transcribe(audio_path) if audio_path else []
     _step_done(note_id, "Transcription", t)
 
     t = _step(note_id, f"Vision analysis ({len(frames)} frames)")
-    _status(note_id, "analyzing", f"Analyzing {len(frames)} key frames with AI vision...")
+    await _status(note_id, "analyzing", f"Analyzing {len(frames)} key frames with AI vision...")
     analyzed = await vision.analyze_frames(frames)
     _step_done(note_id, "Vision analysis", t)
 
-    _status(note_id, "analyzing", "Uploading key frames to storage...")
+    await _status(note_id, "analyzing", "Uploading key frames to storage...")
     uploaded = [await _upload_frame_to_storage(note_id, f) for f in analyzed]
     await _save_frames_to_db(note_id, uploaded)
     return transcript, uploaded
@@ -185,7 +196,7 @@ async def _page_fallback(note_id: str, url: str, platform: str, work_dir: str, b
     The platform blocked the video. Build the note from the public post caption and
     cover image instead. Returns (metadata, page_text, frames) or None.
     """
-    _status(note_id, "downloading", "Video is blocked for servers — reading the post caption instead...")
+    await _status(note_id, "downloading", "Couldn't fetch the video — reading the post caption instead...")
     page = await page_reader.read_page(url, platform)
     if not page:
         return None
@@ -193,13 +204,13 @@ async def _page_fallback(note_id: str, url: str, platform: str, work_dir: str, b
     if base:  # e.g. YouTube oEmbed: trust its title/author/thumbnail over the page's
         metadata.update({k: v for k, v in base.items()
                          if v and k in ("title", "uploader", "thumbnail", "webpage_url", "duration")})
-    _update_note(note_id, title=(metadata.get("title") or "")[:255],
+    await _update_note(note_id, title=(metadata.get("title") or "")[:255],
                  thumbnail_url=metadata.get("thumbnail", ""), metadata=metadata)
 
     frames = []
     raw, cover = os.path.join(work_dir, "cover.raw"), os.path.join(work_dir, "cover.jpg")
     if await page_reader.download_image(metadata.get("thumbnail", ""), raw) and _to_jpeg(raw, cover):
-        _status(note_id, "analyzing", "Looking at the cover image...")
+        await _status(note_id, "analyzing", "Looking at the cover image...")
         analyzed = await vision.analyze_frame({"index": 0, "timestamp_seconds": 0.0, "path": cover})
         uploaded = await _upload_frame_to_storage(note_id, analyzed)
         await _save_frames_to_db(note_id, [uploaded])
@@ -245,12 +256,23 @@ def claim_retry(note_id: str, user_id: str) -> bool:
     return True
 
 
+SWEEP_EVERY_S = 60.0
+_last_sweep: dict[str, float] = {}
+
+
 def sweep_stale_jobs(user_id: str | None = None) -> int:
     """
     Background tasks die with the process (Render restarts, deploys, free-tier
     sleep). Notes left mid-pipeline would show 'processing' forever, so mark
     them failed (retryable) once they've been silent for STALE_JOB_AFTER.
     """
+    if user_id:
+        # The phone app polls every few seconds; checking once a minute is plenty
+        # for jobs that only count as stale after 20 minutes of silence.
+        now = time.monotonic()
+        if now - _last_sweep.get(user_id, -SWEEP_EVERY_S) < SWEEP_EVERY_S:
+            return 0
+        _last_sweep[user_id] = now
     cutoff = (utcnow() - STALE_JOB_AFTER).isoformat()
     try:
         query = (supabase.table("notes").select("id")
@@ -293,12 +315,12 @@ async def run_pipeline(note_id: str, url: str = None, local_video_path: str = No
         # ── 1. Gather evidence ────────────────────────────────────────────
         t = _step(note_id, "Gather evidence")
         if platform == "youtube":
-            _status(note_id, "downloading", "Fetching YouTube metadata...")
+            await _status(note_id, "downloading", "Fetching YouTube metadata...")
             video_id = youtube.extract_video_id(url)
             metadata = await youtube.get_metadata(url, video_id)
-            _update_note(note_id, title=metadata.get("title", "")[:255],
+            await _update_note(note_id, title=metadata.get("title", "")[:255],
                          thumbnail_url=metadata.get("thumbnail", ""), metadata=metadata)
-            _status(note_id, "transcribing", "Fetching YouTube captions...")
+            await _status(note_id, "transcribing", "Fetching YouTube captions...")
             try:
                 transcript_segments = await asyncio.to_thread(youtube.get_transcript, video_id)
                 evidence = "captions"
@@ -310,13 +332,17 @@ async def run_pipeline(note_id: str, url: str = None, local_video_path: str = No
                 evidence = "page"
 
         elif url:
-            _status(note_id, "downloading", "Fetching video from URL...")
+            await _status(note_id, "downloading", "Fetching video from URL...")
             try:
                 video_path, metadata = await downloader.download_from_url(url, work_dir)
             except Exception as download_error:
-                if not downloader.is_platform_block(download_error):
-                    raise  # too long, removed, unsupported: a real failure, not a block
-                logger.warning("[%s] Platform blocked the video download: %s", note_id[:8], download_error)
+                if isinstance(download_error, downloader.VideoTooLong):
+                    raise  # a real limit: don't quietly save a caption-only note instead
+                # Blocks are expected; anything else (an extractor change, a missing tool)
+                # still deserves the caption fallback before the save is marked failed.
+                logger.warning("[%s] Video download failed (%s): %s — trying the post caption", note_id[:8],
+                               "platform block" if downloader.is_platform_block(download_error) else "error",
+                               download_error)
                 fallback = await _page_fallback(note_id, url, platform, work_dir)
                 if not fallback:
                     raise
@@ -324,35 +350,35 @@ async def run_pipeline(note_id: str, url: str = None, local_video_path: str = No
                 evidence = "page"
                 video_path = None
             if video_path:
-                _update_note(note_id, title=metadata.get("title", "")[:255],
+                await _update_note(note_id, title=metadata.get("title", "")[:255],
                              thumbnail_url=metadata.get("thumbnail", ""), metadata=metadata)
                 transcript_segments, uploaded_frames = await _analyze_video(note_id, video_path, work_dir)
 
         else:
-            _status(note_id, "downloading", "Preparing uploaded file...")
+            await _status(note_id, "downloading", "Preparing uploaded file...")
             metadata = {
                 "title": os.path.basename(local_video_path), "platform": "upload",
                 "duration": await extractor.video_duration(local_video_path),
                 "description": "", "thumbnail": "", "tags": [], "categories": [],
             }
-            _update_note(note_id, title=metadata["title"][:255], metadata=metadata)
+            await _update_note(note_id, title=metadata["title"][:255], metadata=metadata)
             transcript_segments, uploaded_frames = await _analyze_video(note_id, local_video_path, work_dir)
         _step_done(note_id, f"Evidence ({evidence})", t)
 
         # ── 2. Index transcript + frames for semantic search ──────────────
-        _status(note_id, "embedding", "Indexing content for semantic search...")
+        await _status(note_id, "embedding", "Indexing content for semantic search...")
         await _save_embeddings_to_db(note_id, transcript_segments, uploaded_frames)
 
         # ── 3. Summary, intent and next actions ───────────────────────────
         t = _step(note_id, "Groq LLM summarization")
-        _status(note_id, "summarizing", "Generating AI summary and next steps...")
+        await _status(note_id, "summarizing", "Generating AI summary and next steps...")
         structured = await summarizer.generate_structured_note(
             metadata=metadata, transcript=transcript_segments, frames=uploaded_frames, page_text=page_text,
         )
         _step_done(note_id, "Summarization", t)
 
         # ── 4. Related resources — after the summary, so the search has real context
-        _status(note_id, "researching", "Finding related resources...")
+        await _status(note_id, "researching", "Finding related resources...")
         resources = await researcher.find_resources(
             title=structured.get("title") or metadata.get("title", ""),
             summary=structured.get("summary", ""),
@@ -370,7 +396,7 @@ async def run_pipeline(note_id: str, url: str = None, local_video_path: str = No
             "summary": structured.get("summary", ""),
             "key_points": structured.get("key_points", []),
         }
-        _update_note(
+        await _update_note(
             note_id,
             status="done",
             status_message="Ready",
@@ -394,7 +420,7 @@ async def run_pipeline(note_id: str, url: str = None, local_video_path: str = No
 
     except Exception as e:
         logger.exception("[%s] ✗✗ PIPELINE FAILED: %s", note_id[:8], e)
-        _update_note(note_id, status="failed", status_message="Processing failed", error_message=str(e)[:2000])
+        await _update_note(note_id, status="failed", status_message="Processing failed", error_message=str(e)[:2000])
 
     finally:
         _running.discard(note_id)

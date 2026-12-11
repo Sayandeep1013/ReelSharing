@@ -26,15 +26,26 @@ final class ReelClient {
     static final String ORIGIN_SHARE = "share";
     static final String ORIGIN_APP = "app";
     // Android can deliver the callback through a different activity/task.
+    /** Writes and anything that must happen in order (ticks, deletes, retries). */
     static final java.util.concurrent.ExecutorService IO =
             java.util.concurrent.Executors.newSingleThreadExecutor();
+    /**
+     * Reads that may run side by side (recap + list on open, a note's details), so one
+     * slow request, e.g. a server waking up, no longer queues everything behind it.
+     */
+    static final java.util.concurrent.ExecutorService FETCH =
+            java.util.concurrent.Executors.newCachedThreadPool();
+    /** One token refresh at a time: Supabase rotates refresh tokens. */
+    private static final Object SESSION_LOCK = new Object();
     private static final String AUTH = base(BuildConfig.SUPABASE_URL) + "/auth/v1";
     private static final String API = base(BuildConfig.API_URL);
     static final String WEB = base(BuildConfig.WEB_URL);
     private static final long TEN_MINUTES_MS = 10 * 60 * 1000;
     private final SecureStore store;
+    private final Context context;
 
     ReelClient(Context context) {
+        this.context = context.getApplicationContext();
         store = new SecureStore(context);
     }
 
@@ -95,6 +106,7 @@ final class ReelClient {
         }
         JSONObject session = token("pkce", new JSONObject().put("auth_code", code)
                 .put("code_verifier", flow.getString("v")));
+        VaultCache.clear(context); // possibly another account: never show its saves
         saveSession(session);
         try {
             String pendingLink = ShareLinks.extract(flow.optString("link", null));
@@ -141,25 +153,22 @@ final class ReelClient {
         return store.read(LOGIN_ORIGIN);
     }
 
-    synchronized void signOut() {
+    void signOut() { // no instance lock: called while SESSION_LOCK is held
         store.remove(SESSION);
         store.remove(PKCE);
         store.remove(RETURN_SHARE);
+        VaultCache.clear(context);
     }
 
     synchronized void queue(String url) throws Exception {
-        JSONObject session = session();
-        if (session.optLong("expires_at") <= System.currentTimeMillis() / 1000 + 30) {
-            session = refresh(session);
-        }
+        String access = currentAccessToken();
         String request = Uri.parse(API + "/process/url").buildUpon()
                 .appendQueryParameter("url", url).toString();
-        Response result = post(request, null, session.getString("access_token"), false);
+        Response result = post(request, null, access, false);
         if (result.status == 401) {
             // A rejected auth request did not queue a note. Refresh once; never
             // repeat a submission with an unknown server outcome.
-            session = refresh(session);
-            result = post(request, null, session.getString("access_token"), false);
+            result = post(request, null, accessTokenAfterReject(access), false);
         }
         if (result.status == 401) {
             signOut();
@@ -178,23 +187,23 @@ final class ReelClient {
     }
 
     /** "Since your last visit" summary for the home sheet. */
-    synchronized JSONObject recap() throws Exception {
+    JSONObject recap() throws Exception {
         return recap(true);
     }
 
     /** visit=true when the user just opened the app; refreshes pass false. */
-    synchronized JSONObject recap(boolean visit) throws Exception {
+    JSONObject recap(boolean visit) throws Exception {
         Response result = authorized("GET", API + "/memory/recap?visit=" + visit, null);
         return new JSONObject(result.body);
     }
 
     /** Every save, newest first, without transcripts (list rows only). */
-    synchronized JSONArray notes() throws Exception {
+    JSONArray notes() throws Exception {
         Response result = authorized("GET", API + "/notes/?compact=true", null);
         return new JSONObject(result.body).optJSONArray("notes");
     }
 
-    synchronized JSONObject note(String noteId) throws Exception {
+    JSONObject note(String noteId) throws Exception {
         return new JSONObject(authorized("GET", API + "/notes/" + Uri.encode(noteId), null).body);
     }
 
@@ -253,14 +262,10 @@ final class ReelClient {
 
     /** Idempotent authenticated call: refresh an expiring/rejected token once. */
     private Response authorized(String method, String url, JSONObject body) throws Exception {
-        JSONObject session = session();
-        if (session.optLong("expires_at") <= System.currentTimeMillis() / 1000 + 30) {
-            session = refresh(session);
-        }
-        Response result = send(method, url, body, session.getString("access_token"), false);
+        String access = currentAccessToken();
+        Response result = send(method, url, body, access, false);
         if (result.status == 401) {
-            session = refresh(session);
-            result = send(method, url, body, session.getString("access_token"), false);
+            result = send(method, url, body, accessTokenAfterReject(access), false);
         }
         if (result.status == 401) {
             signOut();
@@ -270,6 +275,30 @@ final class ReelClient {
             throw new IOException("ReelSharing API error (HTTP " + result.status + ").");
         }
         return result;
+    }
+
+    /** A token that is valid for at least 30 more seconds, refreshing it if needed. */
+    private String currentAccessToken() throws Exception {
+        synchronized (SESSION_LOCK) {
+            JSONObject session = session();
+            if (session.optLong("expires_at") <= System.currentTimeMillis() / 1000 + 30) {
+                session = refresh(session);
+            }
+            return session.getString("access_token");
+        }
+    }
+
+    /**
+     * The server rejected {@code rejected}. Refresh, unless a parallel request already
+     * did (then just use the newer token): refreshing twice with one refresh token
+     * can make Supabase revoke the whole session.
+     */
+    private String accessTokenAfterReject(String rejected) throws Exception {
+        synchronized (SESSION_LOCK) {
+            JSONObject session = session();
+            if (!rejected.equals(session.optString("access_token"))) return session.getString("access_token");
+            return refresh(session).getString("access_token");
+        }
     }
 
     private JSONObject session() throws Exception {

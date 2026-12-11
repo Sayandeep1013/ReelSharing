@@ -8,6 +8,7 @@ import tempfile
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
+import imageio_ffmpeg
 import yt_dlp
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,10 @@ def _download_sync(url: str, output_dir: str) -> tuple[str, dict]:
         # skipped them (Instagram often omits duration when it limits a server),
         # which looked like a mystery failure. Unknown lengths are measured below.
         "match_filter": yt_dlp.utils.match_filter_func("duration <=? 180"),
+        # Instagram and others serve video and audio as separate DASH streams that yt-dlp
+        # merges with ffmpeg. Render has no system ffmpeg, so without this every such reel
+        # failed with "requested merging of multiple formats but ffmpeg is not installed".
+        "ffmpeg_location": imageio_ffmpeg.get_ffmpeg_exe(),
         "extractor_args": {
             "youtube": {
                 # tv_embedded and android clients bypass YouTube's bot detection on server IPs

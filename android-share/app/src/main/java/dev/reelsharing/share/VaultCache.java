@@ -13,7 +13,6 @@ import java.io.InputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.regex.Pattern;
 
 /**
@@ -179,7 +178,7 @@ final class VaultCache {
         synchronized (LOCK) {
             File[] files = folder == null ? null : folder.listFiles((d, name) -> name.endsWith(".json"));
             if (files == null || files.length <= MAX_NOTES) return;
-            Arrays.sort(files, Comparator.comparingLong(File::lastModified));
+            Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified())); // API 23: no comparingLong
             for (int i = 0; i < files.length - MAX_NOTES; i++) files[i].delete();
         }
     }

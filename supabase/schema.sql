@@ -1,6 +1,9 @@
 -- ============================================================
 -- ReelSharing - Supabase Schema
--- Run this in Supabase SQL Editor (Project > SQL Editor)
+-- Run this in Supabase SQL Editor (Project > SQL Editor) to set up a NEW database.
+-- It is the original schema followed by every file in supabase/migrations, in order,
+-- so it matches production. A database that already exists only needs the new
+-- migration files. backend/tests/test_schema.py fails if a migration is missing here.
 -- ============================================================
 
 -- Enable pgvector extension
@@ -208,3 +211,512 @@ $$;
 -- Or via SQL:
 -- ============================================================
 -- ALTER PUBLICATION supabase_realtime ADD TABLE notes;
+
+-- ============================================================
+-- MIGRATION 20261208_security_and_memory_layer.sql (copied verbatim)
+-- ============================================================
+-- ============================================================
+-- 2026-12-08 · Security fix + memory layer
+-- Additive and idempotent: safe to run more than once, drops no data.
+-- Run after supabase/schema.sql.
+-- ============================================================
+
+-- ------------------------------------------------------------
+-- 1. SECURITY: semantic search was callable by anyone holding the
+--    public anon key, with ANY p_user_id (SECURITY DEFINER bypasses
+--    RLS), which leaked other users' transcript chunks.
+--    Only the backend (service_role) may call it now.
+-- ------------------------------------------------------------
+ALTER FUNCTION public.search_notes_semantic(vector, uuid, integer, double precision)
+  SET search_path = public;
+REVOKE EXECUTE ON FUNCTION public.search_notes_semantic(vector, uuid, integer, double precision)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.search_notes_semantic(vector, uuid, integer, double precision)
+  TO service_role;
+
+ALTER FUNCTION public.update_updated_at() SET search_path = public;
+
+-- ------------------------------------------------------------
+-- 2. MEMORY LAYER · per-note intent, next actions and user state
+-- ------------------------------------------------------------
+ALTER TABLE public.notes
+  ADD COLUMN IF NOT EXISTS intent TEXT,                                  -- try | learn | buy | watch | visit | inspiration | reference | fun
+  ADD COLUMN IF NOT EXISTS next_actions JSONB NOT NULL DEFAULT '[]'::jsonb, -- [{id, text, done, source}]
+  ADD COLUMN IF NOT EXISTS user_state TEXT NOT NULL DEFAULT 'new',       -- new | opened | done | archived
+  ADD COLUMN IF NOT EXISTS last_opened_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS open_count INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS remind_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS evidence TEXT NOT NULL DEFAULT 'video';       -- video | captions | page
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'notes_user_state_check') THEN
+    ALTER TABLE public.notes ADD CONSTRAINT notes_user_state_check
+      CHECK (user_state IN ('new', 'opened', 'done', 'archived'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'notes_intent_check') THEN
+    ALTER TABLE public.notes ADD CONSTRAINT notes_intent_check
+      CHECK (intent IS NULL OR intent IN ('try', 'learn', 'buy', 'watch', 'visit', 'inspiration', 'reference', 'fun'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'notes_evidence_check') THEN
+    ALTER TABLE public.notes ADD CONSTRAINT notes_evidence_check
+      CHECK (evidence IN ('video', 'captions', 'page'));
+  END IF;
+END $$;
+
+-- YouTube notes were built from captions only.
+UPDATE public.notes SET evidence = 'captions'
+  WHERE platform = 'youtube' AND evidence = 'video' AND status = 'done'
+    AND NOT EXISTS (SELECT 1 FROM public.note_frames f WHERE f.note_id = notes.id);
+
+CREATE INDEX IF NOT EXISTS idx_notes_user_state ON public.notes(user_id, user_state);
+CREATE INDEX IF NOT EXISTS idx_notes_remind_at ON public.notes(user_id, remind_at) WHERE remind_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_note_embeddings_chunk ON public.note_embeddings(note_id, chunk_type);
+
+-- ------------------------------------------------------------
+-- 3. MEMORY LAYER · per-user visit memory ("since your last visit")
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.user_memory (
+  user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  last_seen_at TIMESTAMPTZ,      -- most recent activity
+  previous_visit_at TIMESTAMPTZ, -- end of the visit before the current one
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+ALTER TABLE public.user_memory ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "user_memory_select_own" ON public.user_memory;
+CREATE POLICY "user_memory_select_own" ON public.user_memory FOR SELECT USING (auth.uid() = user_id);
+
+DROP TRIGGER IF EXISTS user_memory_updated_at ON public.user_memory;
+CREATE TRIGGER user_memory_updated_at
+  BEFORE UPDATE ON public.user_memory
+  FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+
+-- ------------------------------------------------------------
+-- 4. MEMORY LAYER · related saves (note-level 'summary' embeddings)
+-- ------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.related_notes(
+  p_note_id UUID,
+  p_user_id UUID,
+  match_count INT DEFAULT 4,
+  similarity_threshold FLOAT DEFAULT 0.45
+)
+RETURNS TABLE(note_id UUID, similarity FLOAT)
+LANGUAGE sql
+STABLE
+SET search_path = public
+AS $$
+  WITH src AS (
+    SELECT ne.embedding
+    FROM note_embeddings ne
+    JOIN notes n ON n.id = ne.note_id
+    WHERE ne.note_id = p_note_id AND n.user_id = p_user_id AND ne.chunk_type = 'summary'
+    LIMIT 1
+  )
+  SELECT ne.note_id, max(1 - (ne.embedding <=> src.embedding)) AS similarity
+  FROM note_embeddings ne
+  JOIN notes n ON n.id = ne.note_id
+  CROSS JOIN src
+  WHERE ne.chunk_type = 'summary'
+    AND n.user_id = p_user_id
+    AND ne.note_id <> p_note_id
+    AND n.status = 'done'
+  GROUP BY ne.note_id
+  HAVING max(1 - (ne.embedding <=> src.embedding)) > similarity_threshold
+  ORDER BY similarity DESC
+  LIMIT match_count;
+$$;
+REVOKE EXECUTE ON FUNCTION public.related_notes(uuid, uuid, integer, double precision)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.related_notes(uuid, uuid, integer, double precision)
+  TO service_role;
+-- END MIGRATION 20261208_security_and_memory_layer.sql
+
+-- ============================================================
+-- MIGRATION 20261211_byok.sql (copied verbatim)
+-- ============================================================
+-- ============================================================
+-- 2026-12-11 · Bring your own AI key (docs/byok.md)
+-- Additive and idempotent: safe to run more than once, drops no data.
+-- Needs the supabase_vault extension (installed on every Supabase project).
+-- ============================================================
+
+-- ------------------------------------------------------------
+-- 1. Per-user keys. The secret itself lives in vault.secrets;
+--    this table only holds what a client may see.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.user_ai_keys (
+  user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL,
+  secret_id UUID NOT NULL,
+  last4 TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'ok',
+  last_error TEXT,
+  verified_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ DEFAULT now(),
+  PRIMARY KEY (user_id, provider)
+);
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'user_ai_keys_provider_check') THEN
+    ALTER TABLE public.user_ai_keys ADD CONSTRAINT user_ai_keys_provider_check
+      CHECK (provider IN ('groq', 'groq_vision', 'jina', 'tavily'));
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'user_ai_keys_status_check') THEN
+    ALTER TABLE public.user_ai_keys ADD CONSTRAINT user_ai_keys_status_check
+      CHECK (status IN ('ok', 'invalid', 'limited'));
+  END IF;
+END $$;
+
+-- RLS on, no policies: only the backend (service_role) reads or writes.
+ALTER TABLE public.user_ai_keys ENABLE ROW LEVEL SECURITY;
+
+DROP TRIGGER IF EXISTS user_ai_keys_updated_at ON public.user_ai_keys;
+CREATE TRIGGER user_ai_keys_updated_at
+  BEFORE UPDATE ON public.user_ai_keys
+  FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+
+-- ------------------------------------------------------------
+-- 2. Free allowance on the app's keys
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.user_ai_usage (
+  user_id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  free_reels_used INTEGER NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+ALTER TABLE public.user_ai_usage ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.notes
+  ADD COLUMN IF NOT EXISTS ai_keys TEXT,      -- own | free: whose keys processed this note
+  ADD COLUMN IF NOT EXISTS error_code TEXT;   -- needs_ai_key | ai_key_rejected | ai_key_limited
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'notes_ai_keys_check') THEN
+    ALTER TABLE public.notes ADD CONSTRAINT notes_ai_keys_check
+      CHECK (ai_keys IS NULL OR ai_keys IN ('own', 'free'));
+  END IF;
+END $$;
+
+-- ------------------------------------------------------------
+-- 3. Vault access, backend only
+-- ------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.set_user_ai_key(p_user_id UUID, p_provider TEXT, p_secret TEXT, p_last4 TEXT)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_secret_id UUID;
+BEGIN
+  SELECT k.secret_id INTO v_secret_id
+  FROM public.user_ai_keys k WHERE k.user_id = p_user_id AND k.provider = p_provider;
+
+  IF v_secret_id IS NOT NULL AND EXISTS (SELECT 1 FROM vault.secrets s WHERE s.id = v_secret_id) THEN
+    PERFORM vault.update_secret(v_secret_id, p_secret);
+  ELSE
+    v_secret_id := vault.create_secret(
+      p_secret,
+      'reelsharing_ai_key:' || p_user_id || ':' || p_provider || ':' || gen_random_uuid(),
+      'ReelSharing user AI key');
+  END IF;
+
+  INSERT INTO public.user_ai_keys (user_id, provider, secret_id, last4, status, last_error, verified_at)
+  VALUES (p_user_id, p_provider, v_secret_id, p_last4, 'ok', NULL, now())
+  ON CONFLICT (user_id, provider) DO UPDATE
+    SET secret_id = EXCLUDED.secret_id, last4 = EXCLUDED.last4,
+        status = 'ok', last_error = NULL, verified_at = now();
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.get_user_ai_keys(p_user_id UUID)
+RETURNS TABLE(provider TEXT, secret TEXT, status TEXT)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT k.provider, d.decrypted_secret, k.status
+  FROM public.user_ai_keys k
+  JOIN vault.decrypted_secrets d ON d.id = k.secret_id
+  WHERE k.user_id = p_user_id;
+$$;
+
+CREATE OR REPLACE FUNCTION public.delete_user_ai_key(p_user_id UUID, p_provider TEXT)
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_secret_id UUID;
+BEGIN
+  DELETE FROM public.user_ai_keys k
+  WHERE k.user_id = p_user_id AND k.provider = p_provider
+  RETURNING k.secret_id INTO v_secret_id;
+  IF v_secret_id IS NOT NULL THEN
+    DELETE FROM vault.secrets s WHERE s.id = v_secret_id;
+  END IF;
+END;
+$$;
+
+-- A user deleting their account must not leave secrets behind in the vault.
+CREATE OR REPLACE FUNCTION public.forget_user_ai_key_secret()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  DELETE FROM vault.secrets s WHERE s.id = OLD.secret_id;
+  RETURN OLD;
+END;
+$$;
+DROP TRIGGER IF EXISTS user_ai_keys_forget_secret ON public.user_ai_keys;
+CREATE TRIGGER user_ai_keys_forget_secret
+  AFTER DELETE ON public.user_ai_keys
+  FOR EACH ROW EXECUTE FUNCTION public.forget_user_ai_key_secret();
+
+-- ------------------------------------------------------------
+-- 4. Claim one free reel for a note, atomically. A note that was already
+--    free stays free (retries never use a second reel).
+-- ------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.claim_free_reel(p_user_id UUID, p_note_id UUID, p_limit INTEGER)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_marked TEXT;
+  v_used INTEGER;
+BEGIN
+  SELECT n.ai_keys INTO v_marked FROM public.notes n
+  WHERE n.id = p_note_id AND n.user_id = p_user_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN FALSE;
+  END IF;
+  IF v_marked = 'free' THEN
+    RETURN TRUE;
+  END IF;
+
+  INSERT INTO public.user_ai_usage (user_id) VALUES (p_user_id) ON CONFLICT (user_id) DO NOTHING;
+  UPDATE public.user_ai_usage u
+    SET free_reels_used = u.free_reels_used + 1, updated_at = now()
+  WHERE u.user_id = p_user_id AND u.free_reels_used < p_limit
+  RETURNING u.free_reels_used INTO v_used;
+  IF v_used IS NULL THEN
+    RETURN FALSE;
+  END IF;
+
+  UPDATE public.notes SET ai_keys = 'free' WHERE id = p_note_id;
+  RETURN TRUE;
+END;
+$$;
+
+REVOKE EXECUTE ON FUNCTION public.set_user_ai_key(uuid, text, text, text) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.get_user_ai_keys(uuid) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.delete_user_ai_key(uuid, text) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.claim_free_reel(uuid, uuid, integer) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.forget_user_ai_key_secret() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.set_user_ai_key(uuid, text, text, text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.get_user_ai_keys(uuid) TO service_role;
+GRANT EXECUTE ON FUNCTION public.delete_user_ai_key(uuid, text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.claim_free_reel(uuid, uuid, integer) TO service_role;
+-- END MIGRATION 20261211_byok.sql
+
+-- ============================================================
+-- MIGRATION 20261212_sync.sql (copied verbatim)
+-- ============================================================
+-- ============================================================
+-- 2026-12-12 · Local-first sync (docs/local-first-sync.md)
+-- Additive and idempotent: safe to run more than once, drops no data.
+-- ============================================================
+
+-- ------------------------------------------------------------
+-- 1. Tombstones: GET /sync/changes tells phones which saves were
+--    deleted since their last pull.
+--    No foreign key to auth.users: deleting an account cascades to
+--    its notes, and the trigger below would then insert rows for a
+--    user that is being deleted.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.deleted_notes (
+  user_id UUID NOT NULL,
+  note_id UUID NOT NULL,
+  deleted_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, note_id)
+);
+-- RLS on, no policies: only the backend (service_role) reads or writes.
+ALTER TABLE public.deleted_notes ENABLE ROW LEVEL SECURITY;
+CREATE INDEX IF NOT EXISTS idx_deleted_notes_user_deleted ON public.deleted_notes(user_id, deleted_at);
+
+CREATE OR REPLACE FUNCTION public.record_deleted_note()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  INSERT INTO public.deleted_notes (user_id, note_id, deleted_at)
+  VALUES (OLD.user_id, OLD.id, now())
+  ON CONFLICT (user_id, note_id) DO UPDATE SET deleted_at = EXCLUDED.deleted_at;
+  RETURN OLD;
+END;
+$$;
+DROP TRIGGER IF EXISTS notes_record_deleted ON public.notes;
+CREATE TRIGGER notes_record_deleted
+  AFTER DELETE ON public.notes
+  FOR EACH ROW EXECUTE FUNCTION public.record_deleted_note();
+
+-- ------------------------------------------------------------
+-- 2. A change to a note's tags or frames moves the note's updated_at,
+--    so the next pull sends the note again. When the note itself is
+--    being deleted (cascade), the UPDATE finds no row and does nothing.
+-- ------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.touch_parent_note()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    UPDATE public.notes SET updated_at = now() WHERE id = OLD.note_id;
+  ELSE
+    UPDATE public.notes SET updated_at = now() WHERE id = NEW.note_id;
+    IF TG_OP = 'UPDATE' THEN
+      IF OLD.note_id IS DISTINCT FROM NEW.note_id THEN
+        UPDATE public.notes SET updated_at = now() WHERE id = OLD.note_id;
+      END IF;
+    END IF;
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS note_tags_touch_note ON public.note_tags;
+CREATE TRIGGER note_tags_touch_note
+  AFTER INSERT OR UPDATE OR DELETE ON public.note_tags
+  FOR EACH ROW EXECUTE FUNCTION public.touch_parent_note();
+
+DROP TRIGGER IF EXISTS note_frames_touch_note ON public.note_frames;
+CREATE TRIGGER note_frames_touch_note
+  AFTER INSERT OR DELETE ON public.note_frames
+  FOR EACH ROW EXECUTE FUNCTION public.touch_parent_note();
+
+-- ------------------------------------------------------------
+-- 3. Operation IDs already applied by POST /sync/ops, so a batch the
+--    phone sends again after a timeout is never applied twice.
+--    The backend prunes rows older than 30 days.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.applied_ops (
+  user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  op_id TEXT NOT NULL,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, op_id)
+);
+ALTER TABLE public.applied_ops ENABLE ROW LEVEL SECURITY;
+
+-- ------------------------------------------------------------
+-- 4. Keyset pagination for GET /sync/changes: (updated_at, id) per user.
+-- ------------------------------------------------------------
+CREATE INDEX IF NOT EXISTS idx_notes_user_updated ON public.notes(user_id, updated_at, id);
+
+REVOKE EXECUTE ON FUNCTION public.record_deleted_note() FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.touch_parent_note() FROM PUBLIC, anon, authenticated;
+-- END MIGRATION 20261212_sync.sql
+
+-- ============================================================
+-- MIGRATION 20261213_collections.sql (copied verbatim)
+-- ============================================================
+-- ============================================================
+-- 2026-12-13 · Living collections (docs/collections.md)
+-- Additive and idempotent: safe to run more than once, drops no data.
+-- Run after 20261212_sync.sql (reuses public.touch_parent_note()).
+-- ============================================================
+
+-- ------------------------------------------------------------
+-- 1. Collections, named by the AI or the user. "Recipe" and
+--    "recipe " are one collection: the backend matches names
+--    (services/collections.same_name) and this index is the backstop.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.collections (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  emoji TEXT,
+  description TEXT,
+  source TEXT NOT NULL DEFAULT 'ai',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'collections_name_check') THEN
+    ALTER TABLE public.collections ADD CONSTRAINT collections_name_check
+      CHECK (char_length(btrim(name)) BETWEEN 1 AND 40);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'collections_emoji_check') THEN
+    ALTER TABLE public.collections ADD CONSTRAINT collections_emoji_check
+      CHECK (emoji IS NULL OR char_length(emoji) <= 8);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'collections_description_check') THEN
+    ALTER TABLE public.collections ADD CONSTRAINT collections_description_check
+      CHECK (description IS NULL OR char_length(description) <= 200);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'collections_source_check') THEN
+    ALTER TABLE public.collections ADD CONSTRAINT collections_source_check
+      CHECK (source IN ('ai', 'user'));
+  END IF;
+END $$;
+
+-- RLS on, no policies: only the backend (service_role) reads or writes.
+ALTER TABLE public.collections ENABLE ROW LEVEL SECURITY;
+-- Also serves "a user's collections" (leading user_id).
+CREATE UNIQUE INDEX IF NOT EXISTS uq_collections_user_name ON public.collections(user_id, lower(btrim(name)));
+
+DROP TRIGGER IF EXISTS collections_updated_at ON public.collections;
+CREATE TRIGGER collections_updated_at
+  BEFORE UPDATE ON public.collections
+  FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+
+-- ------------------------------------------------------------
+-- 2. Which saves are in which collection.
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.note_collections (
+  note_id UUID NOT NULL REFERENCES public.notes(id) ON DELETE CASCADE,
+  collection_id UUID NOT NULL REFERENCES public.collections(id) ON DELETE CASCADE,
+  added_by TEXT NOT NULL DEFAULT 'ai',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (note_id, collection_id)
+);
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'note_collections_added_by_check') THEN
+    ALTER TABLE public.note_collections ADD CONSTRAINT note_collections_added_by_check
+      CHECK (added_by IN ('ai', 'user'));
+  END IF;
+END $$;
+
+ALTER TABLE public.note_collections ENABLE ROW LEVEL SECURITY;
+-- Counts per collection, and the cascade when a collection is deleted.
+CREATE INDEX IF NOT EXISTS idx_note_collections_collection ON public.note_collections(collection_id);
+
+-- ------------------------------------------------------------
+-- 3. Adding a save to a collection, or taking it out, moves the
+--    save's updated_at so delta sync sends it again. Deleting a
+--    collection cascades here and so touches every save it held.
+--    A rename touches nothing: clients read names from the list.
+-- ------------------------------------------------------------
+DROP TRIGGER IF EXISTS note_collections_touch_note ON public.note_collections;
+CREATE TRIGGER note_collections_touch_note
+  AFTER INSERT OR DELETE ON public.note_collections
+  FOR EACH ROW EXECUTE FUNCTION public.touch_parent_note();
+
+REVOKE EXECUTE ON FUNCTION public.touch_parent_note() FROM PUBLIC, anon, authenticated;
+-- END MIGRATION 20261213_collections.sql

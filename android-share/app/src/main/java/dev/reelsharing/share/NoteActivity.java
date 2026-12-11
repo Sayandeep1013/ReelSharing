@@ -274,6 +274,11 @@ public final class NoteActivity extends Activity {
     }
 
     private void addFailure() {
+        String code = note.isNull("error_code") ? null : note.optString("error_code", null);
+        if (KeysActivity.isKeyProblem(code)) {
+            addKeyFailure(code);
+            return;
+        }
         String[] why = Labels.failure(note.optString("platform"), note.optString("error_message", ""));
         screen.add(Sheet.label(this, "Couldn't process this", Sheet.SIGNAL), 26);
         screen.add(Sheet.text(this, why[0], 17, Sheet.TEXT, Sheet.BOLD), 12);
@@ -282,6 +287,31 @@ public final class NoteActivity extends Activity {
         if (!original.isEmpty() && !"null".equals(original)) {
             screen.add(Sheet.button(this, "Retry this link", true, v -> retry()), 24);
             screen.add(Sheet.button(this, "Open original", false, v -> Tabs.open(this, original)), 10);
+        }
+        screen.add(deleteLink(), 18);
+    }
+
+    /** The link is saved; it only waits for an AI key that works. */
+    private void addKeyFailure(String code) {
+        String title;
+        String button;
+        if ("needs_ai_key".equals(code)) {
+            title = "Saved. It needs your AI key to be summarised.";
+            button = "Add your AI key";
+        } else if ("ai_key_rejected".equals(code)) {
+            title = "Your AI key was rejected.";
+            button = "Update your key";
+        } else {
+            title = "The AI key hit its limit.";
+            button = "Open AI keys";
+        }
+        screen.add(Sheet.label(this, "Waiting for an AI key", Sheet.SIGNAL), 26);
+        screen.add(Sheet.text(this, title, 17, Sheet.TEXT, Sheet.BOLD), 12);
+        screen.add(Sheet.text(this, note.optString("error_message", ""), 15, Sheet.MUTED, Sheet.BODY), 6);
+        screen.add(Sheet.button(this, button, true, v -> KeysActivity.open(this)), 24);
+        String original = note.optString("original_url", "");
+        if (!original.isEmpty() && !"null".equals(original)) {
+            screen.add(Sheet.button(this, "Retry this link", false, v -> retry()), 10);
         }
         screen.add(deleteLink(), 18);
     }

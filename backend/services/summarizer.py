@@ -1,10 +1,10 @@
 """
-Generate structured note output using Groq LLM (text key).
+Generate structured note output with a Groq text model, on the job's Groq key (services/ai_keys.py).
 """
 import json
 import logging
-from groq import AsyncGroq
 from config import settings
+from services import ai_keys
 from services.content_details import (
     CATEGORIES, SCHEMAS, evidence_records, media_duration, normalize_category, normalize_details,
 )
@@ -17,7 +17,8 @@ class SummaryFailed(RuntimeError):
     """The LLM could not produce a note. The pipeline marks the note failed (retryable)."""
 
 
-_client = AsyncGroq(api_key=settings.groq_text_api_key)
+async def _complete(**kwargs):
+    return await ai_keys.groq_text().chat.completions.create(**kwargs)
 
 _SYSTEM_PROMPT = """You are an AI assistant that processes video content into structured knowledge notes.
 Your goal is to extract maximum useful information so the user can learn from the video without re-watching it.
@@ -112,7 +113,7 @@ async def generate_structured_note(
     )
 
     try:
-        response = await _client.chat.completions.create(
+        response = await _complete(
             model=settings.groq_llm_model,
             messages=[
                 {"role": "system", "content": _SYSTEM_PROMPT},
@@ -145,6 +146,7 @@ async def generate_structured_note(
             raise
 
     except Exception as e:
+        ai_keys.raise_if_key_problem(e, "groq")
         logger.error("Groq LLM FAILED (model=%s): %s", settings.groq_llm_model, e)
         # Previously this returned a placeholder note that was saved as "done",
         # so a failed summary looked like a real one. Fail loudly instead.
@@ -173,7 +175,7 @@ async def generate_memory_hints(note: dict) -> dict:
         points=points or "(none)",
         intents=" | ".join(INTENTS),
     )
-    response = await _client.chat.completions.create(
+    response = await _complete(
         model=settings.groq_llm_model,
         messages=[{"role": "user", "content": prompt}],
         response_format={"type": "json_object"},

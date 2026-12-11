@@ -1,4 +1,4 @@
-import type { NextAction, Recap, RelatedNote, UserState } from "@/types";
+import type { AiAccount, NextAction, ProcessResponse, Recap, RelatedNote, UserState } from "@/types";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
@@ -17,7 +17,8 @@ async function authFetch(
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || "API error");
+    // FastAPI validation errors put a list in `detail`; only show sentences.
+    throw new Error((typeof err.detail === "string" && err.detail) || "API error");
   }
   return res.json();
 }
@@ -49,12 +50,12 @@ export async function deleteNote(token: string, noteId: string) {
   return authFetch(`/notes/${noteId}`, token, { method: "DELETE" });
 }
 
-export async function submitUrl(token: string, url: string) {
+export async function submitUrl(token: string, url: string): Promise<ProcessResponse> {
   const q = new URLSearchParams({ url });
   return authFetch(`/process/url?${q}`, token, { method: "POST" });
 }
 
-export async function submitUpload(token: string, file: File) {
+export async function submitUpload(token: string, file: File): Promise<ProcessResponse> {
   const form = new FormData();
   form.append("file", file);
   const res = await fetch(`${API_URL}/process/upload`, {
@@ -94,6 +95,22 @@ export async function updateCategory(
 export async function semanticSearch(token: string, query: string) {
   const q = new URLSearchParams({ q: query });
   return authFetch(`/notes/search/semantic?${q}`, token);
+}
+
+// ── Bring your own AI key ───────────────────────────────────────────────────
+export async function fetchAiKeys(token: string): Promise<AiAccount> {
+  return authFetch("/account/ai", token);
+}
+
+export async function saveAiKey(token: string, provider: string, key: string): Promise<AiAccount> {
+  return authFetch(`/account/ai/keys/${encodeURIComponent(provider)}`, token, {
+    method: "POST",
+    body: JSON.stringify({ key }),
+  });
+}
+
+export async function deleteAiKey(token: string, provider: string): Promise<AiAccount> {
+  return authFetch(`/account/ai/keys/${encodeURIComponent(provider)}`, token, { method: "DELETE" });
 }
 
 

@@ -96,7 +96,10 @@ class Query:
 
 class FakeSupabase:
     def __init__(self):
-        self.tables = {key: [] for key in ("notes", "note_frames", "note_tags", "note_embeddings", "user_memory")}
+        self.tables = {key: [] for key in ("notes", "note_frames", "note_tags", "note_embeddings", "user_memory",
+                                           "user_ai_keys", "user_ai_usage")}
+        self.free_reels_left = 5   # claim_free_reel allowance in this fixture
+        self.own_keys = {}         # user_id -> [{provider, secret, status}] as get_user_ai_keys returns
         self.uploaded, self.transitions = {}, {}
         self.auth, self.storage = self, self
         self.reject_images = 0
@@ -104,6 +107,19 @@ class FakeSupabase:
     def table(self, name): return Query(self, name)
 
     def rpc(self, name, params):
+        if name == "get_user_ai_keys":
+            return NS(execute=lambda: NS(data=copy.deepcopy(self.own_keys.get(params["p_user_id"], []))))
+        if name == "claim_free_reel":
+            def claim():
+                note = next(n for n in self.tables["notes"] if n["id"] == params["p_note_id"])
+                if note.get("ai_keys") == "free":
+                    return NS(data=True)
+                if self.free_reels_left <= 0:
+                    return NS(data=False)
+                self.free_reels_left -= 1
+                note["ai_keys"] = "free"
+                return NS(data=True)
+            return NS(execute=claim)
         return NS(execute=lambda: NS(data=[]))
 
     def get_user(self, token):
@@ -135,7 +151,7 @@ class ReelEndToEnd(unittest.TestCase):
         self.db = FakeSupabase()
         self.client = TestClient(app)
         self.headers = {"Authorization": "Bearer u1"}
-        for module in (notes, process, processor, memory):
+        for module in (notes, process, processor, memory, ai_keys):
             p = patch.object(module, "supabase", self.db)
             p.start(); self.addCleanup(p.stop)
         self.work = tempfile.TemporaryDirectory()
@@ -166,7 +182,7 @@ class ReelEndToEnd(unittest.TestCase):
             (providers.transcriber, "transcribe", transcript), (providers.vision, "analyze_frames", vision),
             (providers.embedder, "get_embeddings", AsyncMock(side_effect=lambda texts: [[0.0]*1024 for _ in texts])),
             (providers.researcher, "find_resources", AsyncMock(return_value=[])),
-            (providers.summarizer._client.chat.completions, "create", llm),
+            (providers.summarizer, "_complete", llm),
         ]:
             p = patch.object(obj, method, fn)
             p.start(); self.addCleanup(p.stop)
@@ -401,6 +417,73 @@ class ReelEndToEnd(unittest.TestCase):
         recap = self.client.get("/memory/recap", headers=self.headers).json()
         self.assertFalse([a for a in recap["open_actions"] if a["note"]["id"] == nid])
 
+    def test_without_free_reels_or_key_the_link_is_kept_and_waits(self):
+        self.fixture_providers()
+        self.db.free_reels_left = 0
+        self.db.tables["user_ai_usage"].append({"user_id": "u1", "free_reels_used": 5})
+        media = AsyncMock()
+        with patch.object(processor.downloader, "download_from_url", media):
+            r = self.client.post("/process/url", headers=self.headers,
+                                 params={"url": "https://www.instagram.com/reel/fixture5/"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["ai"], {"mode": "none", "free_left": 0})
+        row = self.client.get(f"/notes/{r.json()['note_id']}", headers=self.headers).json()
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["error_code"], "needs_ai_key")
+        self.assertIn("Groq key", row["error_message"])
+        self.assertEqual(row["original_url"], "https://www.instagram.com/reel/fixture5/")
+        media.assert_not_awaited()  # nothing is spent before keys are chosen
+
+    def test_free_reel_is_counted_once_across_retries(self):
+        self.fixture_providers()
+        self.db.free_reels_left = 1
+        fail_once = AsyncMock(side_effect=[RuntimeError("network down"), (str(self.clip),
+                              {"title": "Fixture", "duration": 6, "thumbnail": "", "platform": "instagram"})])
+        with patch.object(processor.downloader, "download_from_url", fail_once), \
+                patch.object(processor.page_reader, "read_page", new_callable=AsyncMock, return_value=None):
+            r = self.client.post("/process/url", headers=self.headers,
+                                 params={"url": "https://www.instagram.com/reel/fixture6/"})
+            nid = r.json()["note_id"]
+            self.assertEqual(r.json()["ai"]["mode"], "free")
+            self.assertEqual(self.client.get(f"/notes/{nid}", headers=self.headers).json()["status"], "failed")
+            self.assertEqual(self.client.post(f"/notes/{nid}/retry", headers=self.headers).status_code, 200)
+        row = self.client.get(f"/notes/{nid}", headers=self.headers).json()
+        self.assertEqual(row["status"], "done", row.get("error_message"))
+        self.assertEqual(row["ai_keys"], "free")
+        self.assertEqual(self.db.free_reels_left, 0)
+
+    def test_own_key_is_used_and_a_rejected_key_is_reported(self):
+        self.db.own_keys["u1"] = [{"provider": "groq", "secret": "gsk_own_fixture_key_1234", "status": "ok"}]
+        self.db.tables["user_ai_keys"].append({"user_id": "u1", "provider": "groq", "status": "ok"})
+        seen = []
+
+        async def rejecting_llm(**kwargs):
+            seen.append(ai_keys.current())
+            raise NS_error(401)
+
+        class NS_error(Exception):
+            def __init__(self, status): self.status_code = status
+
+        self.fixture_providers()
+        media = AsyncMock(return_value=(str(self.clip), {"title": "Fixture", "duration": 6, "thumbnail": "",
+                                                         "platform": "instagram"}))
+        with patch.object(processor.downloader, "download_from_url", media), \
+                patch.object(processor.summarizer, "_complete", rejecting_llm):
+            r = self.client.post("/process/url", headers=self.headers,
+                                 params={"url": "https://www.instagram.com/reel/fixture7/"})
+        self.assertEqual(r.json()["ai"]["mode"], "own")
+        row = self.client.get(f"/notes/{r.json()['note_id']}", headers=self.headers).json()
+        self.assertEqual(seen[0].source, "own")
+        self.assertEqual(seen[0].groq, "gsk_own_fixture_key_1234")
+        self.assertIsNone(seen[0].jina)  # the app's Jina key is never lent to an own-key job
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["error_code"], "ai_key_rejected")
+        self.assertEqual(row["ai_keys"], "own")
+        self.assertEqual(self.db.free_reels_left, 5)
+        self.assertEqual(self.db.tables["user_ai_keys"][0]["status"], "invalid")
+        overview = self.client.get("/account/ai", headers=self.headers).json()
+        self.assertNotIn("gsk_own_fixture_key_1234", json.dumps(overview))
+
     def test_auth_and_request_validation_before_queue(self):
         params = {"url":"https://www.instagram.com/reel/fixture3/"}
         self.assertEqual(self.client.get("/health").json(), {"status": "ok"})
@@ -423,7 +506,7 @@ if __name__ == "__main__":
         from fastapi.testclient import TestClient
         from main import app
         from routes import memory, notes, process
-        from services import processor
+        from services import ai_keys, processor
         from services.content_details import DETAILS_KEY
 
         unittest.main(verbosity=2)

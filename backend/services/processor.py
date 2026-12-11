@@ -24,7 +24,7 @@ from services.content_details import DETAILS_KEY, media_duration
 from services.note_cover import choose_note_cover
 from services.memory import STALE_JOB_AFTER, summary_chunk_text, utcnow
 from services import (
-    downloader, extractor, transcriber, vision, embedder, summarizer, researcher, youtube, page_reader,
+    ai_keys, downloader, extractor, transcriber, vision, embedder, summarizer, researcher, youtube, page_reader,
 )
 
 logger = logging.getLogger(__name__)
@@ -126,6 +126,8 @@ async def _save_embeddings_to_db(note_id: str, transcript: list[dict], frames: l
             batch = rows[i: i + 50]
             await _db(lambda: supabase.table("note_embeddings").insert(batch).execute())
         logger.info("[%s] Saved %d embeddings to pgvector", note_id[:8], len(rows))
+    except embedder.NoEmbeddingKey:
+        logger.info("[%s] No Jina key: skipping search indexing", note_id[:8])
     except Exception as e:
         logger.error("[%s] ✗ Embedding pipeline FAILED: %s", note_id[:8], e)
 
@@ -143,6 +145,8 @@ async def save_summary_embedding(note_id: str, note: dict):
             "note_id": note_id, "chunk_type": "summary", "chunk_text": text,
             "timestamp_start": None, "timestamp_end": None, "embedding": embedding,
         }).execute())
+    except embedder.NoEmbeddingKey:
+        pass
     except Exception as e:
         logger.error("[%s] ✗ Summary embedding FAILED: %s", note_id[:8], e)
 
@@ -245,7 +249,8 @@ def claim_retry(note_id: str, user_id: str) -> bool:
         return False
     claimed = (
         supabase.table("notes")
-        .update({"status": "pending", "status_message": "Queued for retry...", "error_message": None})
+        .update({"status": "pending", "status_message": "Queued for retry...",
+                 "error_message": None, "error_code": None})
         .eq("id", note_id).eq("user_id", user_id).eq("status", "failed").execute()
     )
     if not claimed.data:
@@ -296,14 +301,40 @@ def sweep_stale_jobs(user_id: str | None = None) -> int:
         return 0
 
 
-async def run_pipeline(note_id: str, url: str = None, local_video_path: str = None):
+async def _choose_keys(note_id: str, user_id: str | None) -> ai_keys.KeySet:
+    if not user_id:
+        rows = await _db(lambda: supabase.table("notes").select("user_id").eq("id", note_id).limit(1).execute())
+        user_id = (rows.data or [{}])[0].get("user_id")
+    return await asyncio.to_thread(ai_keys.for_note, user_id, note_id)
+
+
+async def run_pipeline(note_id: str, url: str = None, local_video_path: str = None, user_id: str = None):
     """Full processing pipeline. url XOR local_video_path must be provided."""
     logger.info("=" * 60)
     logger.info("[%s] PIPELINE START  url=%s  upload=%s", note_id[:8], url or "-", local_video_path or "-")
+    _running.add(note_id)
+    try:
+        keys = await _choose_keys(note_id, user_id)
+    except ai_keys.KeyProblem as problem:
+        logger.info("[%s] No AI keys to run on: %s", note_id[:8], problem)
+        await _update_note(note_id, status="failed", status_message="Needs your AI key",
+                           error_message=str(problem), error_code=problem.code)
+        _running.discard(note_id)
+        return
+    except Exception as e:
+        logger.exception("[%s] Couldn't choose AI keys: %s", note_id[:8], e)
+        await _update_note(note_id, status="failed", status_message="Processing failed",
+                           error_message="Couldn't start processing. Tap Retry.")
+        _running.discard(note_id)
+        return
+    logger.info("[%s] AI keys: %s", note_id[:8], keys.source)
+    with ai_keys.using(keys):
+        await _run(note_id, url, local_video_path, keys)
 
+
+async def _run(note_id: str, url: str | None, local_video_path: str | None, keys: ai_keys.KeySet):
     work_dir = tempfile.mkdtemp(prefix="reelsharing_")
     pipeline_start = time.monotonic()
-    _running.add(note_id)
 
     try:
         transcript_segments: list[dict] = []
@@ -417,6 +448,13 @@ async def run_pipeline(note_id: str, url: str = None, local_video_path: str = No
 
         logger.info("[%s] ✓✓ PIPELINE COMPLETE in %.1fs (evidence=%s)",
                     note_id[:8], time.monotonic() - pipeline_start, evidence)
+
+    except ai_keys.KeyProblem as problem:
+        logger.warning("[%s] ✗✗ PIPELINE STOPPED (%s): %s", note_id[:8], problem.code, problem)
+        if keys.source == "own":
+            await asyncio.to_thread(ai_keys.flag_key, keys.user_id, problem.provider, problem.code, str(problem))
+        await _update_note(note_id, status="failed", status_message="AI key problem",
+                           error_message=str(problem), error_code=problem.code)
 
     except Exception as e:
         logger.exception("[%s] ✗✗ PIPELINE FAILED: %s", note_id[:8], e)

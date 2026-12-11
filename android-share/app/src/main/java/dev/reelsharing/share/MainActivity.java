@@ -171,6 +171,7 @@ public final class MainActivity extends Activity {
         handler.postDelayed(tick, 1000);
         final int ticket = ++generation;
         final android.content.Context app = getApplicationContext();
+        ReelClient.FETCH.execute(this::refreshAiBanner);
         ReelClient.FETCH.execute(() -> {
             try {
                 // Both requests at once: a cold server answers them together, not one after the other.
@@ -382,6 +383,32 @@ public final class MainActivity extends Activity {
 
     // ── Vault ──────────────────────────────────────────────────────────────
 
+    /** Free reels left / "add your key": fetched beside the vault, never in its way. */
+    private void refreshAiBanner() {
+        try {
+            String before = KeysActivity.bannerText(KeysActivity.cached(this));
+            JSONObject fresh = client.aiOverview();
+            KeysActivity.remember(getApplicationContext(), fresh);
+            String after = KeysActivity.bannerText(fresh);
+            if (after == null ? before != null : !after.equals(before)) {
+                ui(() -> { if (recap != null && notes != null) render(); });
+            }
+        } catch (Exception ignored) {
+            // The banner is a hint; the vault works without it.
+        }
+    }
+
+    private View aiBanner() {
+        String text = KeysActivity.bannerText(KeysActivity.cached(this));
+        if (text == null) return null;
+        TextView banner = Sheet.text(this, text, 14, Sheet.TEXT, Sheet.BOLD);
+        int pad = Sheet.px(this, 14);
+        banner.setPadding(pad, Sheet.px(this, 12), pad, Sheet.px(this, 12));
+        banner.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(this, 12), Sheet.px(this, 1), Sheet.SIGNAL));
+        banner.setOnClickListener(v -> KeysActivity.open(this));
+        return banner;
+    }
+
     private void render() {
         int scrollY = screen.scroll.getScrollY();
         skeletonBar = null;
@@ -391,6 +418,8 @@ public final class MainActivity extends Activity {
         screen.add(header(), 0);
         View sync = syncStatus();
         if (sync != null) screen.add(sync, 2);
+        View ai = aiBanner();
+        if (ai != null) screen.add(ai, 14);
 
         TextView headline = Sheet.text(this, recap.optString("headline", "Your vault"), 30, Sheet.TEXT, Sheet.HEAD);
         headline.setLineSpacing(0, 1.0f);
@@ -456,11 +485,13 @@ public final class MainActivity extends Activity {
 
     private void showMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
-        menu.getMenu().add(0, 1, 0, "Open on the web");
-        menu.getMenu().add(0, 2, 1, UpdateNotice.available(this) ? "Update available" : "Check for updates");
-        menu.getMenu().add(0, 3, 2, "Sign out");
+        menu.getMenu().add(0, 4, 0, "AI keys");
+        menu.getMenu().add(0, 1, 1, "Open on the web");
+        menu.getMenu().add(0, 2, 2, UpdateNotice.available(this) ? "Update available" : "Check for updates");
+        menu.getMenu().add(0, 3, 3, "Sign out");
         menu.setOnMenuItemClickListener(item -> {
-            if (item.getItemId() == 1) Tabs.open(this, ReelClient.WEB + "/dashboard");
+            if (item.getItemId() == 4) KeysActivity.open(this);
+            else if (item.getItemId() == 1) Tabs.open(this, ReelClient.WEB + "/dashboard");
             else if (item.getItemId() == 2) openUpdates();
             else signOut();
             return true;

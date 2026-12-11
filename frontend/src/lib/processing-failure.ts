@@ -1,8 +1,36 @@
-type Failure = { reason: string; nextStep: string };
+type Failure = { reason: string; nextStep: string; settingsLink?: string };
 
 const uploadAlternative = "If you have a copy you’re allowed to upload, choose Upload File in the vault instead.";
 
-export function processingFailure(platform: string, diagnostic: string | null): Failure {
+const AI_KEY_FAILURES: Record<string, Required<Failure> & { card: string }> = {
+  needs_ai_key: {
+    reason: "Your free reels are used up, so this save wasn’t processed. The link is still saved.",
+    nextStep: "Add your free Groq key in Settings, then tap Retry this link.",
+    settingsLink: "Add your AI key",
+    card: "Add your AI key to process this",
+  },
+  ai_key_rejected: {
+    reason: "Your AI key was rejected by the provider.",
+    nextStep: "Update your key in Settings, then tap Retry this link.",
+    settingsLink: "Update your key",
+    card: "Your AI key was rejected",
+  },
+  ai_key_limited: {
+    reason: "Your key hit its limit.",
+    nextStep: "Try again later or update it, then tap Retry this link.",
+    settingsLink: "Update your key",
+    card: "Your AI key hit its limit",
+  },
+};
+
+/** A short line for a note card, or null when the failure isn't about AI keys. */
+export function aiKeyHint(errorCode: string | null | undefined): string | null {
+  return (errorCode && AI_KEY_FAILURES[errorCode]?.card) || null;
+}
+
+export function processingFailure(platform: string, diagnostic: string | null, errorCode?: string | null): Failure {
+  const aiKey = errorCode ? AI_KEY_FAILURES[errorCode] : undefined;
+  if (aiKey) return aiKey;
   const detail = diagnostic?.toLowerCase() ?? "";
   if (/interrupted/.test(detail)) {
     return { reason: "Processing was interrupted because the server restarted.", nextStep: "Tap Retry this link. Nothing was lost." };

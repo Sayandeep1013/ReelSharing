@@ -8,7 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Header
 
 from database import supabase
 from routes.notes import _get_user_id
-from services import summarizer
+from services import ai_keys, summarizer
 from services.memory import advance_visit, build_recap, parse_ts, utcnow
 from services.processor import save_summary_embedding, sweep_stale_jobs
 
@@ -52,7 +52,8 @@ def recap(background_tasks: BackgroundTasks, authorization: str = Header(...), v
     result = build_recap(notes, since, now)
 
     pending = [n["id"] for n in notes if n.get("status") == "done" and not n.get("intent")]
-    if pending and user_id not in _backfilling:
+    # Backfilling old saves runs on the user's own keys only, never the free allowance.
+    if pending and user_id not in _backfilling and ai_keys.own_keys(user_id):
         _backfilling.add(user_id)
         background_tasks.add_task(backfill_memory, user_id, pending[:25])
     result["backfilling"] = len(pending[:25]) if pending else 0
@@ -61,6 +62,15 @@ def recap(background_tasks: BackgroundTasks, authorization: str = Header(...), v
 
 async def backfill_memory(user_id: str, note_ids: list[str]):
     """Give notes saved before the memory layer an intent, next actions and a summary vector."""
+    keys = ai_keys.own_keys(user_id)
+    if not keys:
+        _backfilling.discard(user_id)
+        return
+    with ai_keys.using(keys):
+        await _backfill(user_id, note_ids)
+
+
+async def _backfill(user_id: str, note_ids: list[str]):
     try:
         notes = (
             supabase.table("notes")

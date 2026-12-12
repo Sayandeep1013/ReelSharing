@@ -91,6 +91,19 @@ final class ChatStore {
         return out;
     }
 
+    /** When each save was last used in an answer. */
+    java.util.Map<String, Long> asked() {
+        java.util.Map<String, Long> out = new java.util.HashMap<>();
+        for (Message m : read("role = ?", "assistant")) {
+            JSONArray saves = m.data.optJSONArray("saves");
+            for (int i = 0; saves != null && i < saves.length(); i++) {
+                JSONObject save = saves.optJSONObject(i);
+                if (save != null) out.put(save.optString("id"), m.at);   // oldest first, so the last one stays
+            }
+        }
+        return out;
+    }
+
     void addQuestion(String id, String chatId, String text, JSONObject data) {
         ContentValues row = new ContentValues();
         row.put("id", id);

@@ -23,7 +23,7 @@ More detail: [AI chat](docs/ai-chat.md) · [facts and topics](docs/reel-facts.md
 
 ## Android app
 
-Version **0.8.0**. [Download the APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest) · [setup and build guide](android-share/)
+Version **0.9.0**. [Download the APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest) · [setup and build guide](android-share/)
 
 <table>
   <tr>
@@ -76,6 +76,7 @@ screenshots/    Images used in this README
 
 ## Releases
 
+- **Android 0.9.0** adds what you're into, with scores and a map of your topics, and Reel Wrapped: your month as a story you can share. All worked out on the phone. See [docs/profile.md](docs/profile.md).
 - **Android 0.8.0** adds the chat, a list of what it knows about you, reminders that notify, and more AI providers with monthly limits. See [docs/ai-chat.md](docs/ai-chat.md).
 - **Android 0.7.0** adds collections the AI makes from what you save, a command box to organize in plain words, layouts that fit each kind of save (recipes, places, products, ideas) and related saves. See [docs/collections.md](docs/collections.md).
 - **Android 0.6.0** keeps the vault in a database on the phone: it opens instantly and offline, changes are queued and uploaded in the background, a sync job keeps it fresh, and there is search on the phone. See [docs/local-first-sync.md](docs/local-first-sync.md).

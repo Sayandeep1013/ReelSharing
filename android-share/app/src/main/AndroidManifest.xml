@@ -52,6 +52,15 @@
             android:theme="@style/Theme.ReelSharing.App"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize" />
+        <!-- Scores, the map of topics and Reel Wrapped (docs/profile.md). -->
+        <activity android:name=".ProfileActivity" android:exported="false"
+            android:theme="@style/Theme.ReelSharing.App"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".WrappedActivity" android:exported="false"
+            android:theme="@style/Theme.ReelSharing.App" />
+        <!-- Only the one card picture the user shares, readable by the app they picked. -->
+        <provider android:name=".WrappedImage" android:authorities="${applicationId}.wrapped"
+            android:exported="false" android:grantUriPermissions="true" />
         <!-- The quick share popup (Instagram/YouTube → Share → ReelSharing). -->
         <activity android:name=".ShareActivity" android:exported="true"
             android:theme="@style/Theme.ReelSharing.Overlay"

@@ -49,6 +49,9 @@ final class ChatText {
         final List<Span> spans = new ArrayList<>();
     }
 
+    /** *Like this*, but not 2*3*4 or **bold**. There is no italic in the app, so only the stars go. */
+    private static final Pattern ITALIC = Pattern.compile("(?<![*\\w])\\*(?![*\\s])([^*]+)(?<!\\s)\\*(?![*\\w])");
+
     /** The small part of Markdown that models use, turned into text with spans. */
     static Styled style(String answer) {
         Styled out = new Styled();
@@ -74,7 +77,7 @@ final class ChatText {
             if (heading) line = line.replaceFirst("\\s*#{1,4}\\s+", "").replace("**", "");
             Matcher bullet = BULLET.matcher(line);
             if (bullet.find()) line = (bullet.group(1).length() >= 2 ? "    " : "") + "•  " + line.substring(bullet.end());
-            inline(out, line);
+            inline(out, ITALIC.matcher(line).replaceAll("$1"));
             if (heading) out.spans.add(new Span(BOLD, start, out.text.length(), 0));
         }
         return out;

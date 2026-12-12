@@ -97,7 +97,8 @@ async function ask(text: string, script: Reply[] | ((s: Sent, n: number) => Repl
   await Promise.all(jobs);
   if (fake.errors.length) throw fake.errors[0];
   if (!response.headers.get("content-type")?.includes("event-stream")) return { events: [], done: null, error: null, sent: fake.sent, status: response.status, body: JSON.parse(raw) };
-  const events = raw.split("\n\n").filter(Boolean).map((e) => JSON.parse(e.slice(6)));
+  assert.ok(raw.startsWith(": here"), "the phone hears at once that the line works");
+  const events = raw.split("\n\n").filter((e) => e.startsWith("data:")).map((e) => JSON.parse(e.slice(6)));
   return { events, done: events.find((e) => e.type === "done")?.message, error: events.find((e) => e.type === "error"), sent: fake.sent, status: 200, body: null };
 }
 

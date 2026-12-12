@@ -71,9 +71,10 @@ public final class Reminders extends BroadcastReceiver {
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         if (next == Long.MAX_VALUE) {
             alarms.cancel(ring);
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms.canScheduleExactAlarms()) {
+            alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, ring);
         } else {
-            // Not to the second, but also while the phone sleeps, and without asking for the exact-alarm permission.
-            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, ring);
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, ring);   // turned off in Android 12's settings: up to an hour late
         }
     }
 

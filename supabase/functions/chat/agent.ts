@@ -227,7 +227,7 @@ export async function answer(
   }
   // Said again right before the question: small models forget what came first.
   const reminder = wantsMore(q.text)
-    ? 'Write the answer in two parts. First, only what the save itself says, not interpreted, cited. Then the line "Not in the reel:" and under it your own explanations or tips, only ones you are certain of.'
+    ? 'Write the answer in two parts. First, only what the save itself says, not interpreted, cited. Then the line "Not in the reel:" and under it what you can add yourself to help: explanations or tips you are certain of, never a list of what the reel lacks.'
     : 'Only what a save states goes unlabelled. Anything you add goes last, under "Not in the reel:".';
   /** The question itself is never cut, only what comes before it. */
   const asking = (small: boolean) => {

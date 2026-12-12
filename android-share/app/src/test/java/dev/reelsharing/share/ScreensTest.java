@@ -61,11 +61,11 @@ public final class ScreensTest {
         long now = System.currentTimeMillis();
         for (int i = 0; i < REELS.length; i++) {
             JSONArray topics = new JSONArray();
-            for (int t = 1; t < REELS[i].length; t++) topics.put(new JSONObject().put("id", REELS[i][t]).put("name", REELS[i][t]));
+            for (int t = 1; t < REELS[i].length; t++) topics.put(new JSONObject().put("topics", new JSONObject().put("name", REELS[i][t])));
             long at = now - (i * 31L + 3) * HOUR;
             JSONObject note = new JSONObject().put("id", "00000000-0000-4000-8000-0000000000" + (10 + i)).put("title", REELS[i][0])
                     .put("status", "done").put("platform", "instagram").put("summary", "A short made-up summary of this reel.")
-                    .put("user_state", i % 4 == 0 ? "done" : i % 3 == 0 ? "new" : "opened").put("topics", topics)
+                    .put("user_state", i % 4 == 0 ? "done" : i % 3 == 0 ? "new" : "opened").put("note_topics", topics)
                     .put("created_at", Times.iso(at)).put("updated_at", Times.iso(at)).put("duration_seconds", 45 + i * 11)
                     .put("next_actions", new JSONArray().put(new JSONObject().put("id", "a" + i).put("text", "Try it this week").put("done", false)));
             ContentValues row = new ContentValues();
@@ -97,7 +97,7 @@ public final class ScreensTest {
             }
             settle();
         }
-        assertTrue(cards + " cards", cards >= 6 && cards <= 8);
+        assertTrue(cards + " cards", cards >= 7 && cards <= 8);
     }
 
     private <A extends Activity> A open(Class<A> screen) {

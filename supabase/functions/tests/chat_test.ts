@@ -133,7 +133,7 @@ test("chess players come from the on-screen text, once", async () => {
 });
 
 test("all themes across web design: every save is covered and counted", async () => {
-  const t = await ask("list all the themes across my web design reels", (s, n) => {
+  const t = await ask("which themes do my web design reels have", (s, n) => {
     if (n === 0) return { calls: [["collect_facts", { topic: "web design", kinds: ["theme"] }]] };
     const r = lastResult(s);
     for (let i = 1; i <= 13; i++) assert.ok(r.includes(`Theme number ${i} (`), `theme ${i}`);
@@ -146,12 +146,43 @@ test("all themes across web design: every save is covered and counted", async ()
   assert.deepEqual(t.done.data.coverage, { read: 13, total: 14 });
 });
 
+test("“every”: all saves on the topic are there before the model is asked", async () => {
+  const t = await ask("list all the themes across every web design reel i saved", (s, n) => {
+    const told = String(s.body.messages.at(n === 0 ? -1 : 1).content);
+    for (let i = 1; i <= 13; i++) assert.ok(told.includes(`Theme number ${i} (`), `theme ${i}`);
+    assert.ok(told.endsWith("Question: list all the themes across every web design reel i saved"));
+    assert.ok(!told.includes("PRIVATE-OTHER"));
+    // Asking again anyway must not count the saves twice.
+    if (n === 0) return { calls: [["collect_facts", { topic: "Web design", kinds: ["theme"] }]] };
+    return { text: "Brutalism [From the save] and soft gradients [S1]." };
+  });
+  assert.deepEqual(t.done.data.coverage, { read: 13, total: 14 });
+  assert.equal(t.done.data.model, "Groq · GPT-OSS 120B");
+  assert.equal(t.done.text, "Brutalism and soft gradients [1].");
+  assert.ok(t.events.some((e) => e.type === "status" && e.text.startsWith("Going through every save on Web design")));
+});
+
+test("a save with nothing of the kind asked for is named, with what it has", async () => {
+  await ask("what people are in my chess and novel reels", (s, n) => {
+    if (n === 0) return { calls: [["collect_facts", { topic: "Chess", kinds: ["technique"] }]] };
+    assert.match(lastResult(s), /No technique noted in these[\s\S]*person M\. Carlsen/);
+    return { text: "No techniques." };
+  });
+});
+
+test("other saves are offered only when they fit nearly as well", async () => {
+  const clear = await ask("who were the players in the chess reel", (s) => ({ text: `Carlsen [${refFor(s, "Insane queen")}].` }));
+  assert.deepEqual(clear.done.data.others, []);
+  const unclear = await ask("that web design idea", (s) => ({ text: `This one [${refFor(s, "Web design idea")}].` }));
+  assert.ok(unclear.done.data.others.length > 0);
+});
+
 test("a model for big questions writes the answer; the everyday one picked the tools", async () => {
   await must(db.rpc("set_user_ai_key", { p_user_id: me, p_provider: "anthropic", p_secret: "sk-ant", p_last4: "test" }));
   const store = new Store(db, me);
   const base = await store.settings();
   await store.saveSettings({ ...base, purposes: { big: "anthropic" }, limits: { anthropic: 1 } });
-  const t = await ask("list all the themes across my web design reels", (s, n) => {
+  const t = await ask("which themes do my web design reels have", (s, n) => {
     if (n === 0) return { calls: [["collect_facts", { topic: "web design" }]] };
     assert.ok(s.url.includes("anthropic"), s.url);
     assert.equal(s.auth, "sk-ant");

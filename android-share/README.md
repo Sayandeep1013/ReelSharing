@@ -2,7 +2,7 @@
 
 The ReelSharing Android app: your vault in your pocket, plus **Save to ReelSharing** in Android's Share menu. It uses the same Google account, vault and processing server as the [web app](https://reel-sharing.vercel.app). It does not run an Instagram bot or read your DMs.
 
-**Current version: 0.7.3.** [Download the latest signed APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest).
+**Current version: 0.8.0.** [Download the latest signed APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest).
 
 ![Vault, a save, the share popup and delete](../screenshots/readme/android-overview.png)
 
@@ -12,7 +12,8 @@ The ReelSharing Android app: your vault in your pocket, plus **Save to ReelShari
 
 - A headline recap: what's new since your last visit, how many things are left to try or do, and older saves you never opened.
 - **What to do next.** Open to-dos across all your saves. Tick one right there.
-- **Reminders due** whenever a reminder's time has passed.
+- **Ask your saves**: a chat that answers from your saves and can add to-dos, set reminders and file saves, with Undo. See [docs/ai-chat.md](../docs/ai-chat.md).
+- **Reminders**: set one on any save. It arrives as a notification, and stays on the home screen once its time has passed.
 - **Every save** with its cover, platform, category and intent. Filter by Active, New, Done or All. Tap ↻ to refresh. The ⋯ menu has *Open on the web*, *Check for updates* and *Sign out*.
 - **Tap a save** for its cover, summary, key points and to-dos. Tick, untick or add to-dos, then *Open original*, *Mark as done* or *Archive*. A failed save explains why in plain words and offers *Retry this link*.
 - **Delete a save** by long-pressing it in the list, or with *Delete this save* at the bottom of a save. The app asks first. Deleting removes the note, its frames and stored images, and drops it from your to-dos, reminders and recap. It can't be undone.

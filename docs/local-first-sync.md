@@ -107,7 +107,7 @@ tick a to-do ──► POST /notes/{id}/actions/{a} ──► wait ──► red
   last_opened_at, remind_at, evidence, metadata, ai_keys, created_at,
   updated_at, note_tags(tag, source), note_frames(frame_index,
   timestamp_seconds, public_url, description),
-  note_collections(collection_id)`. The transcript isn't
+  note_collections(collection_id), note_topics(topics(name))`. The transcript isn't
   included because of its size. The website still shows it.
 * `collections` is the user's whole list, the same as `GET /collections`, on
   every page; the phone replaces its copy with it (docs/collections.md).
@@ -128,6 +128,7 @@ tick a to-do ──► POST /notes/{id}/actions/{a} ──► wait ──► red
 |---|---|---|
 | `opened` | – | the same as `POST /notes/{id}/opened` |
 | `state` | `{user_state}` | the same as `/memory` with `user_state` |
+| `remind` | `{remind_at}`, a time or null | the same as `/memory` with `remind_at` |
 | `action_done` | `{action_id, done}` | the same as `PATCH /actions/{a}`, including auto done/reopen |
 | `action_add` | `{action_id, text}` | the same as `POST /actions`, keeping the phone's `action_id` |
 | `action_delete` | `{action_id}` | the same as `DELETE /actions/{a}` |

@@ -40,7 +40,7 @@ limit pauses the pass. A save that fails 3 times is left alone.
   few. Saves without a matching fact still come back, so an answer can say "from 14 of 14".
   Saves not read yet that match `query` come back with `upgraded = false`.
 
-Search by meaning arrives with the chat, which runs on Supabase.
+Search by meaning belongs to [the chat](ai-chat.md), which runs on Supabase.
 
 ## Tests
 

@@ -1,0 +1,186 @@
+// Requests from the app. The user is whoever the login says, never who the request says.
+import { SONNET, GROUPS, mention, type Route, route } from "./models.ts";
+import { cleanSettings, MAX_LIMIT, PURPOSES } from "./settings.ts";
+import { MAX_MEMORIES, type Message, type Store } from "./store.ts";
+import { NoModel, Router } from "./router.ts";
+import { answer, type Event } from "./agent.ts";
+import type { CallModel } from "./types.ts";
+import type { PendingOp } from "./tools.ts";
+import type { Embed } from "./search.ts";
+import { clip, isUuid, oneLine, zoneOr } from "./text.ts";
+
+export const MAX_QUESTION = 2000;
+export const MAX_PER_DAY = 100; // far above normal use; stops a runaway loop
+const DEADLINE_MS = 100_000;
+
+export interface Deps {
+  store: Store;
+  model: (r: Route) => CallModel;
+  embed: Embed | null;
+  fetcher: typeof fetch;
+  background: (work: Promise<unknown>) => void;
+  now?: () => number;
+}
+
+type Body = Record<string, unknown>;
+const json = (body: unknown, status = 200) => Response.json(body, { status });
+const fail = (status: number, code: string, message: string) => json({ error: { code, message } }, status);
+
+export async function handle(body: Body, d: Deps): Promise<Response> {
+  const { store } = d;
+  const id = isUuid(body.id) ? body.id : null;
+  switch (body.action) {
+    case "ask": return await ask(body, d);
+    case "chats": return json({ chats: await store.chats() });
+    case "messages": return id ? json({ messages: await store.messages(id) }) : fail(400, "bad", "id is required");
+    case "delete_chat":
+      if (!id) return fail(400, "bad", "id is required");
+      await store.deleteChat(id);
+      return json({ ok: true });
+    case "clear_chats":
+      await store.deleteChat(null);
+      return json({ ok: true });
+    case "memory": return json({ items: await store.memories() });
+    case "memory_save": return await saveMemory(body, id, store);
+    case "memory_delete":
+      if (!id) return fail(400, "bad", "id is required");
+      await store.deleteMemory(id);
+      return json({ ok: true });
+    case "memory_clear":
+      await store.clearMemories();
+      return json({ ok: true });
+    case "settings": return json(await settingsView(store));
+    case "settings_save":
+      await store.saveSettings(cleanSettings(body.settings));
+      return json(await settingsView(store));
+    case "prepare": return await prepare(d);
+    default: return fail(400, "bad", "Unknown action");
+  }
+}
+
+async function saveMemory(body: Body, id: string | null, store: Store): Promise<Response> {
+  const text = clip(oneLine(body.text), 200);
+  if (!text) return fail(400, "bad", "Write something to remember.");
+  if (id) return await store.editMemory(id, text) ? json({ ok: true }) : fail(404, "gone", "That was already deleted.");
+  if ((await store.memories()).length >= MAX_MEMORIES) return fail(409, "full", `The list is full (${MAX_MEMORIES}). Delete something first.`);
+  const item = await store.addMemory(text, "user");
+  return item ? json({ item }) : fail(409, "same", "That's already on the list.");
+}
+
+async function settingsView(store: Store) {
+  const [settings, keys, rests, spent] = await Promise.all([store.settings(), store.keys(), store.rests(), store.spent()]);
+  const view = (g: { id: string; name: string; provider: string }, first: string, paid: boolean) => ({
+    id: g.id, name: g.name, provider: g.provider, paid,
+    model: route(first).label,
+    key: !keys[g.provider] ? "missing" : keys[g.provider].status === "invalid" ? "invalid" : "ok",
+    resting_until: rests[first] ? new Date(rests[first]).toISOString() : null,
+  });
+  return {
+    settings, spent, max_limit: MAX_LIMIT, purposes: PURPOSES,
+    models: [...GROUPS.map((g) => view(g, g.routes[0], g.paid)), view(SONNET, SONNET.id, true)],
+  };
+}
+
+/** Makes the meaning-search numbers for a few saves. The app calls it until nothing is left. */
+async function prepare(d: Deps): Promise<Response> {
+  if (!d.embed) return json({ left: 0 });
+  const BATCH = 4; // each request may use 2 seconds of processor time
+  const rows = await d.store.toEmbed(50);
+  for (const row of rows.slice(0, BATCH)) {
+    await d.store.saveVector(row.note_id, row.facts_version, await d.embed(row.content));
+  }
+  return json({ left: Math.max(0, rows.length - BATCH) });
+}
+
+function pendingOps(raw: unknown): PendingOp[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 200).flatMap((op) => {
+    if (!op || typeof op !== "object" || typeof op.type !== "string") return [];
+    const args = op.args && typeof op.args === "object" && !Array.isArray(op.args) ? op.args : {};
+    return [{ type: op.type, note_id: String(op.note_id ?? ""), args }];
+  });
+}
+
+async function ask(body: Body, d: Deps): Promise<Response> {
+  const { store } = d;
+  const now = d.now ?? Date.now;
+  const started = now();
+  const typed = typeof body.text === "string" ? body.text.trim() : "";
+  const asked = mention(typed);
+  const chatId = body.chat_id;
+  const id = body.id;
+  if (!isUuid(id) || !isUuid(chatId)) return fail(400, "bad", "id and chat_id are required");
+  if (!asked.text) return fail(400, "bad", "Write a question first.");
+  if (typed.length > MAX_QUESTION) return fail(400, "long", `Keep it under ${MAX_QUESTION} characters.`);
+
+  // The app sends a question again when the connection dropped: hand back the answer if there is one.
+  const earlier = await store.question(id);
+  if (earlier) {
+    const done = await store.answerTo(id);
+    if (done) return stream((send) => Promise.resolve(send({ type: "done", message: done })), d);
+    if (now() - Date.parse(earlier.created_at) < DEADLINE_MS + 15_000) return fail(409, "busy", "Still working on it.");
+    await store.dropQuestion(earlier.chat_id, id); // the server stopped halfway: start again
+  }
+  if (await store.questionsToday() >= MAX_PER_DAY) return fail(429, "daily", "That's a lot of questions for one day. Try again tomorrow.");
+
+  const history = await store.messages(chatId, 12);
+  const noteId = isUuid(body.note_id) ? body.note_id : null;
+  if (!await store.addQuestion(chatId, id, typed, noteId ? { note_id: noteId } : {})) return fail(409, "busy", "Still working on it.");
+
+  return stream(async (send) => {
+    try {
+      const [keys, settings, rests, memories] = await Promise.all([store.keys(), store.settings(), store.rests(), store.memories()]);
+      const ok = (name: string) => (keys[name] && keys[name].status !== "invalid" ? keys[name].secret : null);
+      const chosen = typeof body.choice === "string" && [...GROUPS.map((g) => g.id), SONNET.id].includes(body.choice) ? body.choice : null;
+      const router = new Router({ keys, settings, rests, store, model: d.model, now, deadline: started + DEADLINE_MS });
+      const lastTyped = [...history].reverse().find((m) => m.role === "user")?.text;
+      const result = await answer(
+        { text: asked.text, noteId, choice: asked.choice ?? chosen, history },
+        {
+          store, fetcher: d.fetcher, embed: d.embed, memories,
+          jinaKey: ok("jina"), tavilyKey: ok("tavily"), visionKey: ok("groq_vision") ?? ok("groq"),
+          zone: zoneOr(body.zone), now: new Date(started), typed: [asked.text, ...(lastTyped ? [lastTyped] : [])], pending: pendingOps(body.pending),
+        },
+        router, settings, send,
+      );
+      const message = await store.addAnswer(chatId, id, result.text, result.data);
+      send({ type: "done", message });
+    } catch (e) {
+      await store.dropQuestion(chatId, id).catch((x) => console.error("chat: couldn't take the question back", x));
+      if (e instanceof NoModel) {
+        send({ type: "error", code: e.code, message: e.message, retry_at: e.retryAt ? new Date(e.retryAt).toISOString() : null });
+      } else {
+        console.error("chat: failed", e);
+        send({ type: "error", code: "failed", message: "Something went wrong. Try again.", retry_at: null });
+      }
+    }
+  }, d);
+}
+
+type Sent = Event | { type: "done"; message: Message } | { type: "error"; code: string; message: string; retry_at: string | null };
+
+/** Server-sent events. The work goes on if the phone goes away, so the answer is there when it's back. */
+function stream(work: (send: (event: Sent) => void) => Promise<void>, d: Deps): Response {
+  const encoder = new TextEncoder();
+  let open = true;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const send = (event: Sent) => {
+        if (!open) return;
+        try {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+        } catch {
+          open = false;
+        }
+      };
+      d.background(work(send).finally(() => {
+        if (open) controller.close();
+        open = false;
+      }));
+    },
+    cancel() {
+      open = false;
+    },
+  });
+  return new Response(body, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-store" } });
+}

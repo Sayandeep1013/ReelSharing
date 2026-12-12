@@ -20,6 +20,11 @@ final class Screen {
     private final Activity activity;
 
     Screen(Activity activity) {
+        this(activity, null, null);
+    }
+
+    /** With bars that stay put above and below the scrolling part (the chat's header and its message box). */
+    Screen(Activity activity, View header, View footer) {
         this.activity = activity;
         FrameLayout root = new FrameLayout(activity);
         root.setBackgroundColor(Sheet.BG);
@@ -32,7 +37,14 @@ final class Screen {
         column.setPadding(side, side, side, side);
         scroll.addView(column, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(scroll, new FrameLayout.LayoutParams(
+        LinearLayout frame = new LinearLayout(activity);
+        frame.setOrientation(LinearLayout.VERTICAL);
+        if (header != null) frame.addView(header, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        frame.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        if (footer != null) frame.addView(footer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(frame, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         // Solid strip behind the status bar so the list doesn't scroll under the clock.
         View scrim = new View(activity);
@@ -50,7 +62,10 @@ final class Screen {
                 top = legacyTop(insets);
                 bottom = legacyBottom(insets);
             }
-            column.setPadding(side, top + Sheet.px(activity, 12), side, bottom + Sheet.px(activity, 28));
+            column.setPadding(side, (header == null ? top : 0) + Sheet.px(activity, 12),
+                    side, (footer == null ? bottom : 0) + Sheet.px(activity, 28));
+            if (header != null) header.setPadding(side, top + Sheet.px(activity, 4), side, Sheet.px(activity, 4));
+            if (footer != null) footer.setPadding(side, Sheet.px(activity, 8), side, bottom + Sheet.px(activity, 10));
             ViewGroup.LayoutParams strip = scrim.getLayoutParams();
             if (strip.height != top) {
                 strip.height = top;

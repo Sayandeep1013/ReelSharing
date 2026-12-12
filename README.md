@@ -14,15 +14,16 @@ It's made for the reel you saved because it looked useful, then never opened aga
 - **It does the reading for you.** It transcribes the audio, reads text that only appears on screen from key frames (recipe steps, diagrams, captions), then writes a summary, key points and structured details (ingredients, steps, game settings and so on).
 - **It remembers why you saved it.** Each save gets an intent (try, learn, buy, watch, visit…) and a short to-do list. Tick items off or add your own. Ticking the last one marks the save done.
 - **A recap on every visit.** You see what's new since you last looked, what to do next, reminders that are due, and older saves you never opened.
+- **Ask your saves (Android).** A chat that finds a reel you half remember, answers from what was said or shown in it, lists every theme across a topic, and adds to-dos, reminders and collections for you, with Undo. It runs on your own AI keys.
 - **Search and related saves.** Search by title, tag, category, or meaning (semantic search). Each note also lists similar saves.
 - **Delete for real.** Deleting a save removes its note, frames, transcript vectors and stored images, and drops it from every to-do list and recap.
 - **Honest when blocked.** Instagram and YouTube often block cloud servers. When that happens ReelSharing falls back to the post's caption and cover image, and labels the note as made from those, so you know it isn't from the video.
 
-More detail: [memory layer](docs/memory-layer.md) · [structured details](docs/content-details.md)
+More detail: [AI chat](docs/ai-chat.md) · [facts and topics](docs/reel-facts.md) · [memory layer](docs/memory-layer.md) · [structured details](docs/content-details.md)
 
 ## Android app
 
-Version **0.7.3**. [Download the APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest) · [setup and build guide](android-share/)
+Version **0.8.0**. [Download the APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest) · [setup and build guide](android-share/)
 
 <table>
   <tr>
@@ -75,6 +76,7 @@ screenshots/    Images used in this README
 
 ## Releases
 
+- **Android 0.8.0** adds the chat, a list of what it knows about you, reminders that notify, and more AI providers with monthly limits. See [docs/ai-chat.md](docs/ai-chat.md).
 - **Android 0.7.0** adds collections the AI makes from what you save, a command box to organize in plain words, layouts that fit each kind of save (recipes, places, products, ideas) and related saves. See [docs/collections.md](docs/collections.md).
 - **Android 0.6.0** keeps the vault in a database on the phone: it opens instantly and offline, changes are queued and uploaded in the background, a sync job keeps it fresh, and there is search on the phone. See [docs/local-first-sync.md](docs/local-first-sync.md).
 - **Android 0.5.0** brings your own AI key: the first 5 reels run on the app's keys, then each user adds their own free Groq key (website and app, ⋯ → AI keys). Keys are kept in Supabase Vault and never sent back to a client. See [docs/byok.md](docs/byok.md).

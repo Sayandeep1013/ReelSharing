@@ -34,6 +34,9 @@ def compare_key(field, value):
     return value
 
 def compare(field, op, want):
+    if op == "is":
+        assert want == "null"
+        return lambda v: v is None
     return lambda v: v is not None and COMPARE[op](compare_key(field, v), compare_key(field, want))
 
 def split_top(text):
@@ -53,7 +56,7 @@ def logic(kind, text):
             tests.append(logic(inner_kind, inner[:-1]))
         else:
             field, op, value = part.split(".", 2)
-            tests.append(lambda row, f=field, check=compare(field, op, value.strip('"')): check(row.get(f)))
+            tests.append(lambda row, f=field, check=compare(field, op, int(value) if value.isdigit() else value.strip('"')): check(row.get(f)))
     combine = all if kind == "and" else any
     return lambda row: combine(test(row) for test in tests)
 
@@ -928,6 +931,14 @@ class LocalFirstSync(unittest.TestCase):
         reopened = self.push(self.op("action_done", nid, action_id="phone-a1", done=False))["notes"][0]
         self.assertEqual(reopened["user_state"], "opened")
         self.assertEqual(self.push(self.op("action_delete", nid, action_id="phone-a1"))["notes"][0]["next_actions"], [])
+
+    def test_reminders_are_set_moved_and_cleared(self):
+        nid = self.add_note()
+        row = self.push(self.op("remind", nid, remind_at="2027-01-05T03:30:00.000Z"))["notes"][0]
+        self.assertTrue(row["remind_at"].startswith("2027-01-05T03:30:00"))
+        bad = self.push(self.op("remind", nid, remind_at="soon"), self.op("remind", nid, remind_at=7))
+        self.assertEqual(self.outcomes(bad), ["rejected", "rejected"])
+        self.assertIsNone(self.push(self.op("remind", nid, remind_at=None))["notes"][0]["remind_at"])
 
     def test_gone_rejected_and_limits(self):
         mine, theirs = self.add_note(), self.add_note(user="u2")

@@ -14,14 +14,24 @@ android {
         applicationId 'dev.reelsharing.share'
         minSdk 23
         targetSdk 35
-        versionCode 16
-        versionName '0.7.3'
+        versionCode 17
+        versionName '0.8.0'
         buildConfigField 'String', 'SUPABASE_URL', configString('REELSHARING_SUPABASE_URL')
         buildConfigField 'String', 'SUPABASE_KEY', configString('REELSHARING_SUPABASE_KEY')
         buildConfigField 'String', 'API_URL', configString('REELSHARING_API_URL')
         buildConfigField 'String', 'WEB_URL', configString('REELSHARING_WEB_URL', 'https://reel-sharing.vercel.app')
     }
     buildFeatures { buildConfig true }
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+            // Robolectric fetches its Android copy itself, while the tests run.
+            all {
+                systemProperty 'robolectric.dependency.repo.url', 'https://maven-central.storage-download.googleapis.com/maven2/'
+                testLogging { events 'passed', 'skipped', 'failed'; exceptionFormat 'full' }
+            }
+        }
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -31,4 +41,6 @@ android {
 dependencies {
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
+    // The phone's real database, alarms and notifications, in unit tests.
+    testImplementation 'org.robolectric:robolectric:4.14.1'
 }

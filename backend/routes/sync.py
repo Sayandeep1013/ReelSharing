@@ -32,7 +32,8 @@ SYNC_COLUMNS = (
     "error_message, error_code, category, summary, key_points, important_moments, visible_text, "
     "review_questions, resources, intent, next_actions, user_state, open_count, last_opened_at, remind_at, "
     "evidence, metadata, ai_keys, created_at, updated_at, note_tags(tag, source), "
-    "note_frames(frame_index, timestamp_seconds, public_url, description), note_collections(collection_id)"
+    "note_frames(frame_index, timestamp_seconds, public_url, description), note_collections(collection_id), "
+    "note_topics(topics(name))"
 )
 # Collection-level ops: note_id is ignored (the phone sends "").
 COLLECTION_OPS = ("collection_create", "collection_rename", "collection_delete")
@@ -164,6 +165,12 @@ def _apply(user_id: str, op: Op, background_tasks: BackgroundTasks) -> str | Non
         notes.do_mark_opened(user_id, note_id)
     elif op.type == "state":
         notes.do_update_memory(user_id, note_id, {"user_state": args.get("user_state")})
+    elif op.type == "remind":
+        raw = args.get("remind_at")
+        remind_at = parse_ts(raw) if isinstance(raw, str) else None
+        if remind_at is None and raw is not None:
+            raise _bad("remind_at must be a time, or null to clear it")
+        notes.do_update_memory(user_id, note_id, {"remind_at": remind_at})
     elif op.type == "action_done":
         if not isinstance(args.get("done"), bool):
             raise _bad("done must be true or false")

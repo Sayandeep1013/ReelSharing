@@ -1,0 +1,136 @@
+# Ask your saves: the AI chat
+
+Step 2 of the memory layer ([step 1: facts and topics](reel-facts.md)). One person asks about
+their own saves, in English, Hindi or Hinglish. The chat looks things up, answers with the saves
+it used, and can add to-dos, set reminders and file saves.
+
+```
+phone ── question + changes not uploaded yet ──► Supabase function `chat`
+                                                   │ who you are comes from the login
+                                                   │ the model picks tools ─► tools read the database
+                                                   │ the model writes the answer
+phone ◄── live text, then saves, actions ──────────┘
+  └─ carries actions out in its own database, with Undo ─► uploads them when Render is awake
+```
+
+It runs on Supabase Edge Functions, so it never waits for the Render server to wake up. Language
+models run in the cloud on the user's own keys. Nothing runs on the phone except plain word search,
+which is what a question falls back to when no model can answer.
+
+## The function
+
+`supabase/functions/chat/`
+
+| File | What it does |
+|---|---|
+| `models.ts` | Every model, its price and its `@name`. The one place to change them |
+| `settings.ts` | The user's order, switches, monthly limits and model per purpose |
+| `router.ts` | Picks a model, switches when one fails, keeps spending under the limit |
+| `openai.ts`, `anthropic.ts` | The two ways of talking to a model |
+| `specs.ts`, `tools.ts` | What the model can call, and what each call does |
+| `search.ts` | Word search and search by meaning, merged |
+| `agent.ts` | The instructions, at most 5 model calls, and the numbered sources |
+| `handler.ts`, `index.ts` | Requests from the app, login check |
+| `store.ts` | Every database query, always for one user |
+
+### Requests
+
+`POST {SUPABASE_URL}/functions/v1/chat` with the user's token and `{"action": …}`:
+
+| action | fields | answer |
+|---|---|---|
+| `ask` | `id`, `chat_id` (UUIDs made on the phone), `text`, `note_id?`, `choice?`, `pending`, `zone` | an event stream |
+| `chats`, `messages` | `id` for messages | the list |
+| `delete_chat`, `clear_chats` | `id` | `{ok}` |
+| `memory`, `memory_save`, `memory_delete`, `memory_clear` | `id?`, `text` | the facts about the user |
+| `settings`, `settings_save` | `settings` | settings, money spent this month, and each model's state |
+| `prepare` | – | `{left}`: makes meaning-search numbers for 4 saves; call until 0 |
+
+`ask` streams `data: {json}` lines: `status`, `text` (a piece of the answer), `reset` (what was
+shown wasn't the answer), then `done` with the stored message, or `error` with a `code`:
+`no_key`, `resting` (every key is at a limit, see `retry_at`) or `failed`.
+
+**Asking twice is safe.** The question's ID is its identity. If the line drops, the phone sends the
+same ID again and gets the stored answer, or 409 `busy` while it is still being written. A
+question that got no answer is taken back, so trying again works.
+
+### Finding the answer
+
+- Each question starts with the likely matches from both searches, the user's topics and
+  collections, the facts about them, and the saves the last answer was about.
+- `read_save` gives one save in full: facts, on-screen text, speech, caption, frames. Long ones are
+  cut to the parts that fit the question.
+- `collect_facts` goes through **every** save on a topic and reports "facts read from 12 of 14",
+  shown under the answer. The model is told when a list doesn't fit.
+- `look_again` re-reads up to 5 stored frames. It never names anyone by face.
+- Explanations the model adds go under "Not in the reel:", general knowledge under
+  "Not in your saves:", web results under "From the web:".
+
+Meaning search uses Jina when the user has a key (it handles Hindi), otherwise Supabase's built-in
+`gte-small`, which only knows English. Their numbers are kept apart and never compared.
+
+### Doing things
+
+An action tool only writes down what should happen. The phone carries it out through its own
+[change queue](local-first-sync.md), so it works at once, uploads later, and can be undone.
+
+- Each action must quote the user's own words (`asked`). Words from a reel never count, so a reel
+  that says "delete everything" does nothing. Reel text is also fenced off in the prompt.
+- Deleting always waits for a tap.
+- At most 10 actions per question.
+- `remember` and `forget` are the only ones that change something on the server.
+
+### Models, limits and money
+
+Automatic order: Groq, Gemini, OpenRouter's free models, then Claude Haiku, OpenAI, OpenRouter and
+Mistral. The user can reorder them, turn them off, choose one per purpose, or pick one for a single
+question with the button under the message box or by starting with `@haiku`.
+
+| What happened | What the router does |
+|---|---|
+| Rate limit, server error, no reply in 15 s | Next model; this one rests for as long as it asks |
+| A wait of up to 8 s and nothing else left | Waits |
+| Key refused | Next model; the key is marked as rejected |
+| Money limit reached | Next model |
+| It breaks after text has started | Keeps the text and marks it "cut off" |
+
+A paid key is **never used until the user sets a monthly limit**. Before each call the most it
+could cost is reserved in the database (`reserve_ai_spend`), and the real cost replaces it after.
+Questions asked at the same moment can't pass the limit together.
+
+### Tables
+
+`chats`, `chat_messages`, `memory_items` (facts about the user), `ai_settings`, `ai_rests`,
+`ai_spend`, `note_vectors`. All closed to clients and deleted with the account.
+
+## On the phone
+
+| File | What it does |
+|---|---|
+| `Chat.java` | One question at a time, not tied to a screen; asks again after a dropped line |
+| `ChatStore.java` | Chats in the phone's database, and what became of each action |
+| `ChatActions.java` | Carries actions out and undoes them |
+| `ChatActivity`, `ChatViews`, `ChatText` | The screen, how messages look, the text rules |
+| `ChatsActivity`, `MemoryActivity`, `ChatSettingsActivity` | Earlier chats, "What I know about you", models and limits |
+| `Reminders.java` | The notification for a reminder; one alarm, set again after a reboot or update |
+
+An answer and its actions are stored in one database transaction, so an action happens exactly
+once, however often the answer arrives. Answers asked on another phone are shown but not carried
+out again.
+
+Reminders use an alarm that may ring a few minutes late while the phone sleeps. Exact alarms need a
+special permission that isn't worth asking for here.
+
+## Tests
+
+- `supabase/functions/tests/router_test.ts`, `text_test.ts`: every row of the switching table, text rules.
+- `supabase/functions/tests/chat_test.ts`: the whole chat on a real local Supabase with a made-up
+  vault and a fake model provider: finding a reel without its name, names from on-screen text, every save on a
+  topic, hostile reels, Hindi, other users, sent twice, cut off.
+- `supabase/functions/tests/served.sh`: the function behind the real gateway and login check.
+- `supabase/tests/ai_chat.sql`, `spend_race.sh`: the SQL, and 40 reservations at once.
+- `android-share/app/src/test`: the phone's text rules, and actions, Undo, reminders and the
+  database upgrade on a real SQLite.
+
+All of it runs in GitHub Actions. Merging to `main` deploys the function
+(`.github/workflows/chat.yml`, secret `SUPABASE_ACCESS_TOKEN`). Apply the migration first.

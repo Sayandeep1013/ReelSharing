@@ -40,6 +40,7 @@ final class ReelClient {
     private static final String AUTH = base(BuildConfig.SUPABASE_URL) + "/auth/v1";
     private static final String API = base(BuildConfig.API_URL);
     static final String WEB = base(BuildConfig.WEB_URL);
+    private static final String CHAT = base(BuildConfig.SUPABASE_URL) + "/functions/v1/chat";
     private static final long TEN_MINUTES_MS = 10 * 60 * 1000;
     private final SecureStore store;
     private final Context context;
@@ -236,6 +237,66 @@ final class ReelClient {
         return new JSONObject(authorized("DELETE", API + "/account/ai/keys/" + Uri.encode(provider), null).body);
     }
 
+    // ── Chat (docs/ai-chat.md): a Supabase function, so it never waits for Render to wake up ──
+
+    /** One chat request other than a question. Throws ApiError with the server's sentence. */
+    JSONObject chat(JSONObject body) throws Exception {
+        String access = currentAccessToken();
+        Response result = send("POST", CHAT, body, access, true);
+        if (result.status == 401) result = send("POST", CHAT, body, accessTokenAfterReject(access), true);
+        // Never signs out: a refusal here must not empty the vault on the phone.
+        if (result.status < 200 || result.status >= 300) throw new ApiError(result.status, result.body);
+        return new JSONObject(result.body);
+    }
+
+    /** Gets each event of an answer as it is written, on the calling thread. */
+    interface Events {
+        void on(JSONObject event);
+    }
+
+    /** Ask a question and read the answer as it comes. Returns when the server is done or the line drops. */
+    void ask(JSONObject body, Events events) throws Exception {
+        String access = currentAccessToken();
+        try {
+            stream(body, access, events);
+        } catch (ApiError e) {
+            if (e.status != 401) throw e;
+            stream(body, accessTokenAfterReject(access), events);
+        }
+    }
+
+    private static void stream(JSONObject body, String access, Events events) throws IOException {
+        HttpsURLConnection conn = (HttpsURLConnection) new URL(CHAT).openConnection();
+        try {
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(15_000);
+            conn.setReadTimeout(110_000);   // an answer takes 100 s at most
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Accept", "text/event-stream");
+            conn.setRequestProperty("apikey", BuildConfig.SUPABASE_KEY);
+            conn.setRequestProperty("Authorization", "Bearer " + access);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setDoOutput(true);
+            byte[] data = body.toString().getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(data.length);
+            try (OutputStream os = conn.getOutputStream()) { os.write(data); }
+            int status = conn.getResponseCode();
+            if (status != 200) {
+                InputStream error = conn.getErrorStream();
+                throw new ApiError(status, error == null ? "" : text(error));
+            }
+            try (java.io.BufferedReader in = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                for (String line; (line = in.readLine()) != null; ) {
+                    JSONObject event = ChatText.event(line);
+                    if (event != null) events.on(event);
+                }
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
     /** Wake the API while the user reads the share sheet, so Save is fast. Fire and forget. */
     static void warmUp() {
         if (!secureBase(API)) return;
@@ -360,19 +421,23 @@ final class ReelClient {
             InputStream stream = status >= 200 && status < 300 ? conn.getInputStream()
                     : status >= 400 && status < 500 ? conn.getErrorStream() : null;
             if (stream != null) {
-                try (InputStream in = stream) {
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    byte[] buffer = new byte[4096];
-                    for (int n; (n = in.read(buffer)) != -1; ) {
-                        if (out.size() + n > 4_194_304) throw new IOException("Response too large");
-                        out.write(buffer, 0, n);
-                    }
-                    body = new String(out.toByteArray(), StandardCharsets.UTF_8);
-                }
+                body = text(stream);
             }
             return new Response(status, body);
         } finally {
             conn.disconnect();
+        }
+    }
+
+    private static String text(InputStream stream) throws IOException {
+        try (InputStream in = stream) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            for (int n; (n = in.read(buffer)) != -1; ) {
+                if (out.size() + n > 4_194_304) throw new IOException("Response too large");
+                out.write(buffer, 0, n);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
         }
     }
 
@@ -403,17 +468,26 @@ final class ReelClient {
     static final class ApiError extends IOException {
         final int status;
         final String detail;
+        final String code;   // the chat's word for it: busy, daily, full…
 
         ApiError(int status, String body) {
             super("ReelSharing API error (HTTP " + status + ").");
             this.status = status;
             String said = "";
+            String word = "";
             try {
-                said = new JSONObject(body).optString("detail", "");
+                JSONObject answer = new JSONObject(body);
+                said = answer.optString("detail", "");
+                JSONObject error = answer.optJSONObject("error");
+                if (error != null) {
+                    said = error.optString("message", said);
+                    word = error.optString("code", "");
+                }
             } catch (Exception ignored) {
                 // Not JSON: keep the generic message.
             }
             this.detail = said;
+            this.code = word;
         }
     }
     static final class SignInRequired extends IOException {}

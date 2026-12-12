@@ -11,9 +11,10 @@ import android.database.sqlite.SQLiteOpenHelper;
  *           the outbox already applied, plus a few columns to sort and search by
  *   outbox  changes made on the phone, in order, until the server confirms them
  *   meta    sync cursor, visit memory, small cached answers
+ *   chat    questions and answers (docs/ai-chat.md), and what became of each answer's actions
  */
 final class VaultDb extends SQLiteOpenHelper {
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
     private static VaultDb instance;
 
     static synchronized VaultDb get(Context context) {
@@ -44,9 +45,28 @@ final class VaultDb extends SQLiteOpenHelper {
                 + " attempts INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE INDEX outbox_note ON outbox(note_id)");
         db.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)");
+        createChat(db);
+    }
+
+    private static void createChat(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE chat ("
+                + " id TEXT PRIMARY KEY,"
+                + " chat_id TEXT NOT NULL,"
+                + " role TEXT NOT NULL,"              // user | assistant
+                + " created_at INTEGER NOT NULL,"     // epoch ms
+                + " state TEXT NOT NULL DEFAULT '',"  // a question: asking | failed | '' once answered
+                + " text TEXT NOT NULL,"
+                + " data TEXT NOT NULL DEFAULT '{}',"
+                + " applied TEXT NOT NULL DEFAULT '{}')");  // action id -> what happened, and how to undo it
+        db.execSQL("CREATE INDEX chat_order ON chat(chat_id, created_at)");
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        // Version 1 is the first. Later versions add migrations here; never drop the outbox.
+        // Add to what's there; never drop the outbox.
+        if (oldVersion < 2) {
+            createChat(db);
+            // Saves now come with their topics: download everything once more. What's here stays meanwhile.
+            db.execSQL("DELETE FROM meta WHERE key = 'cursor'");
+        }
     }
 }

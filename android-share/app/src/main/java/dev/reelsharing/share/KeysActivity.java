@@ -116,7 +116,22 @@ public final class KeysActivity extends Activity {
         JSONArray keys = overview.optJSONArray("keys");
         for (int i = 0; keys != null && i < keys.length(); i++) {
             JSONObject key = keys.optJSONObject(i);
-            if (key != null) screen.add(card(key), i == 0 ? 22 : 14);
+            if (key != null && !forChat(key)) screen.add(card(key), i == 0 ? 22 : 14);
+        }
+        boolean first = true;
+        for (int i = 0; keys != null && i < keys.length(); i++) {
+            JSONObject key = keys.optJSONObject(i);
+            if (key == null || !forChat(key)) continue;
+            if (first) {
+                screen.add(Sheet.label(this, "Only for the chat", Sheet.TEXT), 36);
+                screen.add(Sheet.text(this, "The chat already works with your Groq key. With more keys it can go on when"
+                        + " one reaches its limit. Paid ones are used only after you set a monthly limit.",
+                        15, Sheet.MUTED, Sheet.BODY), 10);
+                screen.add(Sheet.button(this, "Chat settings", false,
+                        v -> startActivity(new Intent(this, ChatSettingsActivity.class))), 14);
+                first = false;
+            }
+            screen.add(card(key), 14);
         }
         screen.add(Sheet.text(this, "Your keys are checked with the provider, then stored encrypted on the"
                 + " ReelSharing server. They never come back to this phone or the website, only their last"
@@ -127,6 +142,10 @@ public final class KeysActivity extends Activity {
         if ("own".equals(mode)) return "● USING YOUR OWN KEYS";
         if ("free".equals(mode)) return "● " + left + " OF " + limit + " FREE REELS LEFT";
         return "● FREE REELS USED UP · ADD A GROQ KEY TO KEEP SAVING";
+    }
+
+    private static boolean forChat(JSONObject key) {
+        return "chat".equals(key.optString("group"));
     }
 
     private View card(JSONObject key) {
@@ -185,17 +204,17 @@ public final class KeysActivity extends Activity {
         card.addView(input, Sheet.wide(this, 14));
 
         TextView save = Sheet.button(this, working ? "Checking key…" : (set ? "Replace key" : "Save key"), true,
-                v -> save(provider, input));
+                v -> save(key, input));
         save.setEnabled(!working);
         card.addView(save, Sheet.wide(this, 10));
         input.setOnEditorActionListener((v, action, event) -> {
-            if (action == EditorInfo.IME_ACTION_DONE) save(provider, input);
+            if (action == EditorInfo.IME_ACTION_DONE) save(key, input);
             return false;
         });
 
         LinearLayout links = new LinearLayout(this);
         links.setOrientation(LinearLayout.HORIZONTAL);
-        TextView get = link("Get a free key ↗", Sheet.TEXT);
+        TextView get = link(key.optBoolean("paid") ? "Get a key ↗" : "Get a free key ↗", Sheet.TEXT);
         get.setOnClickListener(v -> Tabs.open(this, key.optString("get_key_url")));
         links.addView(get);
         if (set) {
@@ -214,7 +233,10 @@ public final class KeysActivity extends Activity {
         return link;
     }
 
-    private void save(String provider, EditText input) {
+    private void save(JSONObject card, EditText input) {
+        String provider = card.optString("provider");
+        String saved = card.optBoolean("paid") ? "Key saved. Set its monthly limit in chat settings to use it."
+                : forChat(card) ? "Key saved. The chat can use it now." : "Key saved. New saves use it.";
         String key = input.getText().toString().trim();
         if (key.isEmpty() || busy != null) {
             if (key.isEmpty()) toast("Paste the key first.");
@@ -228,7 +250,7 @@ public final class KeysActivity extends Activity {
             JSONObject fresh = null;
             try {
                 fresh = client.saveAiKey(provider, key);
-                message = "Key saved. New saves use it.";
+                message = saved;
             } catch (ReelClient.ApiError e) {
                 message = e.detail.isEmpty() ? "Couldn't save the key (HTTP " + e.status + ")." : e.detail;
             } catch (ReelClient.SignInRequired e) {

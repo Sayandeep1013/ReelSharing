@@ -19,7 +19,7 @@ from services.memory import utcnow
 
 logger = logging.getLogger(__name__)
 
-FACTS_VERSION = 1
+FACTS_VERSION = 2          # raise it when the rules below change: older saves are read again, a few a day
 KINDS = ("person", "theme", "technique", "tool", "product", "place", "work", "claim")
 SOURCES = ("speech", "screen", "caption", "frame")
 MAX_FACTS = 24
@@ -60,14 +60,14 @@ topics: what the video is about, broad enough that other videos would share it (
 {topics_rule}
 
 facts: up to {max_facts}, the most useful first.
-- kind: person (a named person or character), theme (a style, trend or idea it covers), technique (a method it teaches or shows), tool (software or equipment), product, place, work (a book, game, film, show or song), claim (a specific point it makes, such as a flaw, a tip, a number or an opinion).
-- name: short. Use the video's own words for names, themes and techniques. For a claim, a label of a few words.
-- detail: what the video says about it, in one sentence. Use null when it only names it. Never add an explanation of your own.
+- kind: person (a named human, or a character or AI shown taking part; never an animal or an object), theme (a style, trend or idea it covers), technique (a method it teaches or shows), tool (software or equipment), product, place, work (a book, game, film, show or song), claim (a specific point it makes, such as a flaw, a tip, a number or an opinion).
+- name: short. Use the video's own words for names, themes and techniques. For a claim, a label of a few words that says what the point is.
+- detail: what the video says about it, in one sentence. Every claim needs one. Use null when the video only names the thing. Never add an explanation of your own.
 - source: speech, screen, caption or frame: where it was said or seen.
 - timestamp_seconds: the number in brackets beside it, or null.
 - When the video lists things (players, flaws, themes, techniques), give every one its own fact.
 - Never name a person from how they look. Only use names that are spoken, written on screen or in the caption.
-- Leave out anything the video doesn't state or show."""
+- Leave out anything the video doesn't state or show, and labels that say nothing by themselves ("Score", "Caption", "Screen text")."""
 
 
 def _lines(records: list[tuple], limit: int) -> str:
@@ -151,6 +151,9 @@ def clean_facts(raw, note: dict) -> list[dict]:
         key = (item["kind"], name.casefold())
         if not name or key in seen:
             continue
+        detail = _clean(item.get("detail"), 400) or None
+        if item["kind"] == "claim" and not detail and len(name.split()) <= 2:
+            continue  # "Score": a label with nothing said about it
         if item["kind"] in _NAMED and not _is_in(name, evidence):
             logger.info("Facts: dropped %s %r, the save never mentions it", item["kind"], name)
             continue
@@ -159,7 +162,7 @@ def clean_facts(raw, note: dict) -> list[dict]:
         if stamp is not None and duration and stamp > duration:
             stamp = None
         facts.append({
-            "kind": item["kind"], "name": name, "detail": _clean(item.get("detail"), 400) or None,
+            "kind": item["kind"], "name": name, "detail": detail,
             "source": item.get("source") if item.get("source") in SOURCES else "frame",
             "timestamp_seconds": stamp,
         })
@@ -267,7 +270,7 @@ def pending(user_id: str) -> list[str]:
     if left <= 0:
         return []
     rows = (supabase.table("notes").select("id").eq("user_id", user_id).eq("status", "done")
-            .is_("facts_version", "null").lt("facts_attempts", MAX_ATTEMPTS)
+            .or_(f"facts_version.is.null,facts_version.lt.{FACTS_VERSION}").lt("facts_attempts", MAX_ATTEMPTS)
             .order("created_at", desc=True).limit(left).execute().data or [])
     return [r["id"] for r in rows]
 

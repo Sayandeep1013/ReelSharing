@@ -26,7 +26,10 @@ android {
         unitTests {
             includeAndroidResources = true
             // Robolectric fetches its Android copy itself, while the tests run.
-            all { systemProperty 'robolectric.dependency.repo.url', 'https://maven-central.storage-download.googleapis.com/maven2/' }
+            all {
+                systemProperty 'robolectric.dependency.repo.url', 'https://maven-central.storage-download.googleapis.com/maven2/'
+                testLogging { events 'passed', 'skipped', 'failed'; exceptionFormat 'full' }
+            }
         }
     }
     compileOptions {

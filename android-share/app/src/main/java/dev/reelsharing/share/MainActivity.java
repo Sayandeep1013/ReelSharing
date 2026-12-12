@@ -521,7 +521,13 @@ public final class MainActivity extends Activity {
             }), 12);
         }
 
-        if (notes.length() > 0) screen.add(ChatViews.askBar(this), 22);
+        if (notes.length() > 0) {
+            screen.add(ChatViews.askBar(this), 22);
+            TextView into = ChatViews.mono(this, "WHAT YOU'RE INTO  →", Sheet.MUTED);
+            into.setPadding(0, Sheet.px(this, 12), 0, Sheet.px(this, 12));
+            into.setOnClickListener(v -> startActivity(new Intent(this, ProfileActivity.class)));
+            screen.add(into, 4);
+        }
         addDue(recap.optJSONArray("due_reminders"));
         addTodos(recap.optJSONArray("open_actions"));
         screen.add(searchBox(), 30);
@@ -578,6 +584,7 @@ public final class MainActivity extends Activity {
 
     private void showMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(0, 7, 0, "What you're into");
         menu.getMenu().add(0, 5, 0, "What I know about you");
         menu.getMenu().add(0, 6, 0, "Chat settings");
         menu.getMenu().add(0, 4, 0, "AI keys");
@@ -586,6 +593,7 @@ public final class MainActivity extends Activity {
         menu.getMenu().add(0, 3, 3, "Sign out");
         menu.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == 4) KeysActivity.open(this);
+            else if (item.getItemId() == 7) startActivity(new Intent(this, ProfileActivity.class));
             else if (item.getItemId() == 5) startActivity(new Intent(this, MemoryActivity.class));
             else if (item.getItemId() == 6) startActivity(new Intent(this, ChatSettingsActivity.class));
             else if (item.getItemId() == 1) Tabs.open(this, ReelClient.WEB + "/dashboard");

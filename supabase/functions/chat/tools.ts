@@ -49,7 +49,7 @@ export class Toolbox {
   c: Context;
   actions: PhoneAction[] = [];
   links: { title: string; url: string }[] = [];
-  coverage: { read: number; total: number } | null = null;
+  private covered = new Map<string, boolean>(); // every save a topic question went through, and whether it was read for facts
   used = new Set<string>();
   readSaves = new Set<string>();
   foundNothing = false;
@@ -59,6 +59,10 @@ export class Toolbox {
 
   constructor(context: Context) {
     this.c = context;
+  }
+
+  get coverage(): { read: number; total: number } | null {
+    return this.covered.size ? { read: [...this.covered.values()].filter(Boolean).length, total: this.covered.size } : null;
   }
 
   // ---- short names ----
@@ -287,8 +291,20 @@ export class Toolbox {
     rows = rows.filter((r) => saves.has(r.note_id));
     const refOf = (id: string) => this.ref(saves.get(id)!);
     const read = rows.filter((r) => r.upgraded).length;
-    this.coverage = { read: (this.coverage?.read ?? 0) + read, total: (this.coverage?.total ?? 0) + rows.length };
-    for (const r of rows) this.readSaves.add(r.note_id);
+    for (const r of rows) {
+      this.covered.set(r.note_id, r.upgraded);
+      this.readSaves.add(r.note_id);
+    }
+    // Filtered by kind, a save can come out empty. Say so, with what it does have, or it's left out in silence.
+    const empty = kinds ? rows.filter((r) => r.upgraded && !r.facts.length) : [];
+    let without = "";
+    if (empty.length) {
+      const full = new Map((await this.c.store.collectFacts(topics.map((t) => t.id), null, topic)).map((r) => [r.note_id, r.facts]));
+      without = inert(`No ${kinds!.join(" or ")} noted in these; say so, or use what fits:\n` + empty.slice(0, 12).map((r) => {
+        const has = (full.get(r.note_id) ?? []).slice(0, empty.length > 4 ? 4 : 10).map((f) => `${f.kind} ${f.name}`).join(", ");
+        return `- ${refOf(r.note_id)}: ${has || "nothing"}`;
+      }).join("\n") + (empty.length > 12 ? `\n- and ${empty.length - 12} more saves` : ""));
+    }
 
     const merged: { fact: Fact; refs: string[] }[] = [];
     for (const row of rows) {
@@ -310,7 +326,7 @@ export class Toolbox {
       ` ${merged.length} different facts. Say how many saves this covers.`;
     const list = (budget: number, detail: number) => {
       const titles = rows.slice(0, 80).map((r) => `${refOf(r.note_id)} ${clip(oneLine(r.title), budget < 10000 ? 40 : 80)}`);
-      const lines = [head, "<reel_content>", inert("Saves: " + titles.join("; "))];
+      const lines = [head, "<reel_content>", inert("Saves: " + titles.join("; ")), ...(without ? [clip(without, 1800)] : [])];
       let size = lines.join("\n").length;
       let n = 0;
       for (const { fact, refs } of merged) {

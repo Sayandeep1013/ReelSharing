@@ -6,8 +6,8 @@ import type { Message, SaveRow } from "./store.ts";
 import { CutOff, Router, tokens } from "./router.ts";
 import { type Context, Toolbox } from "./tools.ts";
 import { toolSpecs } from "./specs.ts";
-import { findSaves } from "./search.ts";
-import { clip, longDate, oneLine } from "./text.ts";
+import { findRanked } from "./search.ts";
+import { clip, longDate, oneLine, sameName, words } from "./text.ts";
 
 export const MAX_CALLS = 5;
 const MAX_TOOLS_PER_CALL = 6;
@@ -19,7 +19,7 @@ export const SYSTEM = `You are the assistant in ReelSharing, an app where one pe
 Finding
 - Each question comes with likely matches. Titles and summaries are not enough for details: read_save before saying what a reel says or shows.
 - "The reel" or "it" means the open save, else the save the last answer was about, else the best match. Say its title so they can tell if it's the wrong one.
-- For "all", "list every" or "across my reels", use collect_facts and say how many saves it covers. Add nothing that isn't in the results.
+- For "all", "list every" or "across my reels", use collect_facts and say how many saves it covers. Add nothing that isn't in the results. If one of those saves has nothing that fits, name it and say so.
 - Name a person only if the text on screen, the speech or the caption names them. If it doesn't, say the names aren't shown. Never recognise anyone by looks.
 
 Answering
@@ -73,10 +73,22 @@ interface Found {
   large: string;
 }
 
+/**
+ * "All the themes across my web design reels" → "Web design". Such a question is about every save
+ * on a topic, so they're collected before any model is asked: a small one might read just one.
+ */
+export function wholeTopic(text: string, topics: string[]): string | null {
+  const asked = words(text);
+  const everything = new Set(["all", "every", "each", "across", "list", "sab", "sabhi", "saare", "sare", "saari", "sari", "har", "सब", "सभी", "सारे", "सारी", "हर"]);
+  if (!asked.some((w) => everything.has(w))) return null;
+  const named = topics.filter((t) => words(t).length > 0 && words(t).every((w) => asked.some((a) => sameName(a, w))));
+  return named.sort((a, b) => words(b).length - words(a).length)[0] ?? null;
+}
+
 /** Earlier results for one model. Groq gets the newest in full and older ones shortened. */
-export function resultsFor(room: Route["room"], found: Found[][]): string[][] {
+export function resultsFor(room: Route["room"], found: Found[][], taken = 0): string[][] {
   if (room === "large") return found.map((step) => step.map((r) => r.large));
-  let left = SMALL_RESULTS;
+  let left = Math.max(600, SMALL_RESULTS - taken);
   const out: string[][] = [];
   for (const step of [...found].reverse()) {
     const share = Math.max(150, Math.floor(left / step.length));
@@ -109,18 +121,26 @@ export function cite(text: string, box: Toolbox): { text: string; saves: SaveRow
     });
     return numbers.length ? ` [${[...new Set(numbers)].join(", ")}]` : "";
   });
-  return { text: clean.trim(), saves };
+  // Small models sometimes write this where the number should be.
+  return { text: clean.replace(/ ?\[(?:from|in) (?:the|your|this) (?:saves?|reels?)\]/gi, "").trim(), saves };
 }
 
-async function opening(q: Question, box: Toolbox, settingsNote: string): Promise<{ text: string; matches: SaveRow[] }> {
+interface Opening {
+  context: string;
+  matches: SaveRow[];
+  ranks: Map<string, number>;
+  topic: string | null;
+}
+
+async function opening(q: Question, box: Toolbox, settingsNote: string): Promise<Opening> {
   const { store, zone, now, memories } = box.c;
   const lastIds = [...q.history].reverse().find((m) => m.role === "assistant")?.data.saves as { id: string }[] | undefined;
-  const [topics, collections, open, last, found, total] = await Promise.all([
+  const [topics, collections, open, last, { found, ranks }, total] = await Promise.all([
     store.topics(),
     store.collections(),
     q.noteId ? box.loadSaves([q.noteId]) : [],
     lastIds?.length ? box.loadSaves(lastIds.slice(0, 3).map((s) => s.id)) : [],
-    findSaves(q.text, 8, box.c).then((ids) => box.loadSaves(ids)),
+    findRanked(q.text, 8, box.c).then(async ({ ids, ranks }) => ({ found: await box.loadSaves(ids), ranks })),
     store.count(),
   ]);
   const lines = [`Now: ${longDate(now, zone)} (${zone}). ${total} saves.`];
@@ -134,7 +154,7 @@ async function opening(q: Question, box: Toolbox, settingsNote: string): Promise
   if (matches.length) lines.push("Likely matches:", ...matches.map((s) => box.line(s, 110)));
   else if (!open.length) lines.push("No save matches these words.");
   if (settingsNote) lines.push(settingsNote);
-  return { text: `${lines.join("\n")}\n\nQuestion: ${q.text}`, matches: others };
+  return { context: lines.join("\n"), matches: others, ranks, topic: q.noteId ? null : wholeTopic(q.text, topics.map((t) => t.name)) };
 }
 
 function statusFor(name: string, args: Record<string, unknown>, box: Toolbox): string {
@@ -158,6 +178,19 @@ export async function answer(
   const tools = toolSpecs({ web: !!context.tavilyKey, eyes: !!context.visionKey });
   const missing = context.tavilyKey ? "" : "There's no web search: the user hasn't added a Tavily key.";
   const start = await opening(q, box, missing);
+  let collected: { small: string; large: string } | null = null;
+  if (start.topic) {
+    emit({ type: "status", text: statusFor("collect_facts", { topic: start.topic }, box) });
+    const result = await box.run("collect_facts", { topic: start.topic });
+    const intro = `collect_facts already ran for "${start.topic}":\n`;
+    if (box.coverage) collected = { small: intro + clipTokens(result.small, SMALL_RESULTS - 200), large: intro + result.large };
+  }
+  /** The question itself is never cut, only what comes before it. */
+  const asking = (small: boolean) => {
+    const question = small ? clipTokens(q.text, 1000) : q.text;
+    const context = small ? clipTokens(start.context, Math.max(400, (collected ? 900 : 1500) - tokens(question))) : start.context;
+    return [context, ...(collected ? [small ? collected.small : collected.large] : []), `Question: ${question}`].join("\n\n");
+  };
 
   const steps: { route: string; raw: unknown; calls: Step["calls"] }[] = [];
   const found: Found[][] = [];
@@ -169,11 +202,11 @@ export async function answer(
   for (let call = 0; call < MAX_CALLS; call++) {
     const choice = q.choice ?? settings.purposes[purposeOf(box)] ?? settings.purposes.everyday ?? null;
     const build = (r: Route): ModelRequest => {
-      const results = resultsFor(r.room, found);
+      const results = resultsFor(r.room, found, collected ? tokens(collected.small) : 0);
       return {
         system: SYSTEM,
         history: historyFor(r.room, q.history),
-        question: r.room === "small" ? clipTokens(start.text, 1500) : start.text,
+        question: asking(r.room === "small"),
         steps: steps.map((s, i) => ({ ...s, results: results[i] })),
         tools,
         allowTools: call < MAX_CALLS - 1,
@@ -220,8 +253,10 @@ export async function answer(
   // Nothing cited, but only a save or two were read: the answer is about those.
   const about = saves.length ? saves : box.readSaves.size <= 3 ? await box.loadSaves([...box.readSaves]) : [];
   const brief = (s: SaveRow) => ({ id: s.id, title: clip(oneLine(s.title), 90), platform: s.platform });
+  // Only saves that fit the question nearly as well: with a clear match, others are just noise.
+  const rank = start.ranks.get(about[0]?.id) ?? 0;
   const others = about.length === 1 && !q.noteId && !box.coverage && !box.actions.length
-    ? start.matches.filter((s) => s.id !== about[0].id).slice(0, 3).map(brief)
+    ? start.matches.filter((s) => s.id !== about[0].id && (start.ranks.get(s.id) ?? 0) >= rank / 2).slice(0, 3).map(brief)
     : [];
   return {
     text: clip(text || "I couldn't put an answer together. Try asking it another way.", 20_000),

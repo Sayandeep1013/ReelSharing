@@ -173,7 +173,7 @@ final class Interests {
             for (Link link : links) {
                 double ox = x[link.to] - x[link.from];
                 double oy = y[link.to] - y[link.from];
-                double pull = 0.04 * Math.min(3, link.shared);
+                double pull = 0.25 + 0.05 * Math.min(3, link.shared);   // weaker, and groups end up tangled
                 dx[link.from] += ox * pull;
                 dy[link.from] += oy * pull;
                 dx[link.to] -= ox * pull;

@@ -118,7 +118,7 @@ export const aboutSelf = (text: string) =>
 
 /** A short name at the start of a line, "S4 – “Title”" or "T1: Watch the match", when what follows is that save or to-do. */
 export function unname(text: string, box: Pick<Toolbox, "saveOf" | "todoOf">): string {
-  return text.replace(/^([\s>*•–—-]*(?:\d+[.)]\s*)?)(\**)([ST]\d+)(\**)\s*[:.)–—-](\**)\s*(.*)$/gimu, (line, lead: string, bold: string, ref: string, end: string, after: string, rest: string) => {
+  return text.replace(/^([ \t]*(?:[>*•–—-][ \t]+)*(?:\d+[.)][ \t]+)?)(\**)([ST]\d+)(\**)\s*[:.)–—-](\**)\s*(.*)$/gimu, (line, lead: string, bold: string, ref: string, end: string, after: string, rest: string) => {
     const save = box.saveOf(ref);
     const name = save ? save.title : box.todoOf(ref);
     const start = words(name ?? "").slice(0, 2);

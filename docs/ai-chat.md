@@ -68,7 +68,12 @@ question that got no answer is taken back, so trying again works.
   answer's save.
 - `look_again` re-reads up to 5 stored frames. It never names anyone by face.
 - Explanations the model adds go under "Not in the reel:", general knowledge under
-  "Not in your saves:", web results under "From the web:".
+  "Not in your saves:", web results under "From the web:". A question that needs tips or reasons is
+  told to answer in those two parts. If the answer still has no label, a line under it says that some
+  of it may be the AI's own.
+- The answering model often forgets to note what the user says about themselves ("im learning neon").
+  When a message looks like that and nothing was noted, a small model sees that message alone, with
+  only the `remember` tool. It failing changes nothing.
 
 Meaning search uses Jina when the user has a key (it handles Hindi), otherwise Supabase's built-in
 `gte-small`, which only knows English. Their numbers are kept apart and never compared.

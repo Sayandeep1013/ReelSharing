@@ -22,7 +22,13 @@ android {
         buildConfigField 'String', 'WEB_URL', configString('REELSHARING_WEB_URL', 'https://reel-sharing.vercel.app')
     }
     buildFeatures { buildConfig true }
-    testOptions { unitTests { includeAndroidResources = true } }
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+            // Robolectric fetches its Android copy itself, while the tests run.
+            all { systemProperty 'robolectric.dependency.repo.url', 'https://maven-central.storage-download.googleapis.com/maven2/' }
+        }
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17

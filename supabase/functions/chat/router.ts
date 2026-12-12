@@ -163,6 +163,21 @@ export class Router {
     }
   }
 
+  /** A small side job that may fail: no waiting, at most two tries, and a smaller model with its own limit first. */
+  async quick(choice: string | null, request: ModelRequest): Promise<ModelReply | null> {
+    const open = this.candidates(choice).filter((r) => !this.closed(r));
+    open.sort((a, b) => Number(b.id === "groq_small") - Number(a.id === "groq_small"));
+    for (const r of open.slice(0, 2)) {
+      if (this.o.deadline - this.now() < 5000) return null;
+      try {
+        return await this.once(r, request, () => {});
+      } catch (e) {
+        console.warn(`chat: side job on ${r.id} failed`, String(e).slice(0, 120));
+      }
+    }
+    return null;
+  }
+
   private chosenCount(choice: string | null): number {
     return !choice ? 0 : choice === BETTER.id ? 1 : GROUPS.find((g) => g.id === choice)?.routes.length ?? 0;
   }

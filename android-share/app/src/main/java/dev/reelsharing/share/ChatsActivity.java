@@ -81,7 +81,8 @@ public final class ChatsActivity extends Activity {
             title.setEllipsize(TextUtils.TruncateAt.END);
             row.addView(title);
             row.addView(ChatViews.mono(this,
-                    DateUtils.getRelativeTimeSpanString(s.at).toString().toUpperCase(Locale.getDefault()), Sheet.MUTED));
+                    (System.currentTimeMillis() - s.at < DateUtils.MINUTE_IN_MILLIS ? "Just now"
+                            : DateUtils.getRelativeTimeSpanString(s.at).toString()).toUpperCase(Locale.getDefault()), Sheet.MUTED));
             row.setOnClickListener(v -> {
                 startActivity(new Intent(this, ChatActivity.class).putExtra(ChatActivity.EXTRA_CHAT, s.id)
                         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP));

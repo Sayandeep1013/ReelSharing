@@ -269,8 +269,8 @@ final class ReelClient {
         HttpsURLConnection conn = (HttpsURLConnection) new URL(CHAT).openConnection();
         try {
             conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(15_000);
-            conn.setReadTimeout(110_000);   // an answer takes 100 s at most
+            conn.setConnectTimeout(8_000);
+            conn.setReadTimeout(20_000);   // the server says it's there every 5 s, so silence means a dead line
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Accept", "text/event-stream");
             conn.setRequestProperty("apikey", BuildConfig.SUPABASE_KEY);

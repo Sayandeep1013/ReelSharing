@@ -78,6 +78,11 @@ export class Toolbox {
     return n ? this.saves[Number(n[1]) - 1] ?? null : null;
   }
 
+  todoOf(ref: string): string | null {
+    const n = ref.match(/^T(\d+)$/i);
+    return n ? this.todos[Number(n[1]) - 1]?.todo.text ?? null : null;
+  }
+
   private todoRef(save: SaveRow, todo: Action): string {
     let i = this.todos.findIndex((t) => t.save.id === save.id && t.todo.id === todo.id);
     if (i < 0) i = this.todos.push({ save, todo }) - 1;

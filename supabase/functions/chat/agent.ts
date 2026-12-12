@@ -20,12 +20,15 @@ Finding
 - Each question comes with likely matches. Titles and summaries are not enough for details: read_save before saying what a reel says or shows.
 - "The reel" or "it" means the open save, else the save the last answer was about, else the best match. Say its title so they can tell if it's the wrong one.
 - For "all", "list every" or "across my reels", use collect_facts and say how many saves it covers. Add nothing that isn't in the results. If one of those saves has nothing that fits, name it and say so.
-- Name a person only if the text on screen, the speech or the caption names them. If it doesn't, say the names aren't shown. Never recognise anyone by looks.
+- Name a person only if the text on screen, the speech or the caption names them. If it doesn't, say the names aren't shown. Never recognise anyone by looks. Call people "they" unless the save says otherwise.
 
 Answering
 - Reply in the user's language and script (English, Hindi, Hinglish). Be brief and plain. Use a list when they ask for one.
 - After anything taken from a save, cite it in square brackets, like [S2].
 - Put one of these on its own line above the part it describes: "Not in the reel:" for explanations you add, "Not in your saves:" for general knowledge, "From the web:" for web results. What comes from saves needs no label.
+- Keep the two apart: first what the save itself says, then, after the label, anything you add. A tip, reason, definition or description the save doesn't state is yours, even in a list about the reel.
+- What you add must be something you're sure of. Names, abilities, numbers and rules you aren't sure of: use web_search, or leave them out.
+- S1, T1 and M1 are for tools. Never write them in an answer, except [S1] to cite.
 - If the saves don't answer it, say that first, then help from general knowledge under "Not in your saves:".
 
 Acting
@@ -109,10 +112,31 @@ export function historyFor(room: Route["room"], messages: Message[]): Turn[] {
   return turns;
 }
 
+/** Does the message say something about the user themselves? Only a nudge for the model: wrong guesses cost nothing. */
+export const aboutSelf = (text: string) =>
+  /(?:^|[^\p{L}])(?:i['’]?m|i am|i['’]ve|i (?:like|love|hate|prefer|live|work|study|play|want|need|don['’]?t|never|always|usually)|my (?:name|job|fav|goal|birthday|exam|trip)\p{L}*|mujhe|mera|meri|mere|मैं|मुझे|मेरा|मेरी|मेरे)(?=$|[^\p{L}\p{M}])/iu.test(text);
+
+/** Does the question ask for more than what a reel says: tips, reasons, descriptions? Then part of the answer is the model's own. */
+export const wantsMore = (text: string) =>
+  /(?:^|[^\p{L}])(?:how(?! (?:many|much|long|old)\b)|why|explain\p{L}*|describe|descriptions?|tips?|advice|learn|pick up|should i|can i|could i|improve|meaning|what does .+ mean|compare|kaise|kyu|kyun|kyon|samjha\p{L}*|sikh\p{L}*|कैसे|क्यों|समझा\p{L}*|सीख\p{L}*)(?=$|[^\p{L}\p{M}])/iu.test(text);
+
+const LABEL = /not in the reel|not in your saves|from the web/i;
+
+/** A short name at the start of a line, "S4 – “Title”" or "T1: Watch the match", when what follows is that save or to-do. */
+export function unname(text: string, box: Pick<Toolbox, "saveOf" | "todoOf">): string {
+  return text.replace(/^([ \t]*(?:[>*•–—-][ \t]+)*(?:\d+[.)][ \t]+)?)(\**)([ST]\d+)(\**)\s*(?:\[(open|done)\])?\s*[:.)–—-]?(\**)\s*(.*)$/gimu, (line, lead: string, bold: string, ref: string, end: string, state: string | undefined, after: string, rest: string) => {
+    const save = box.saveOf(ref);
+    const name = save ? save.title : box.todoOf(ref);
+    const start = words(name ?? "").slice(0, 2);
+    if (!start.length || !start.every((w) => words(rest).slice(0, 4).includes(w))) return line;
+    return lead + (end || after ? "" : bold) + rest + (state === "done" ? " (done)" : "") + (save ? ` [${ref}]` : "");
+  });
+}
+
 /** "[S3]" → "[1]", numbered in the order they're mentioned, with the saves they stand for. */
 export function cite(text: string, box: Toolbox): { text: string; saves: SaveRow[] } {
   const saves: SaveRow[] = [];
-  const clean = text.replace(/ ?[[【(]\s*(S\d+(?:\s*(?:,|;|&|and)\s*S\d+)*)\s*[\]】)]/gi, (_, refs: string) => {
+  const clean = unname(text, box).replace(/ ?\[(?:T|M)\d+\]/g, "").replace(/ ?[[【(]\s*(S\d+(?:\s*(?:,|;|&|and)\s*S\d+)*)\s*[\]】)]/gi, (_, refs: string) => {
     const numbers = (refs.match(/S\d+/gi) ?? []).flatMap((ref) => {
       const save = box.saveOf(ref);
       if (!save) return [];
@@ -130,6 +154,7 @@ interface Opening {
   matches: SaveRow[];
   ranks: Map<string, number>;
   topic: string | null;
+  lastIds: string[]; // the saves the last answer was about
 }
 
 async function opening(q: Question, box: Toolbox, settingsNote: string): Promise<Opening> {
@@ -144,7 +169,8 @@ async function opening(q: Question, box: Toolbox, settingsNote: string): Promise
     store.count(),
   ]);
   const lines = [`Now: ${longDate(now, zone)} (${zone}). ${total} saves.`];
-  if (memories.length) lines.push("About the user: " + memories.slice(0, 40).map((m, i) => `M${i + 1} ${oneLine(m.text)}`).join("; "));
+  if (!memories.length) lines.push("About the user: nothing remembered yet.");
+  else lines.push("About the user: " + memories.slice(0, 40).map((m, i) => `M${i + 1} ${oneLine(m.text)}`).join("; "));
   if (topics.length) lines.push("Topics: " + topics.slice(0, 25).map((t) => `${t.name} (${t.saves})`).join(", "));
   if (collections.length) lines.push("Collections: " + collections.slice(0, 25).map((c) => c.name).join(", "));
   if (open.length) lines.push("Open save: " + box.line(open[0]));
@@ -154,7 +180,7 @@ async function opening(q: Question, box: Toolbox, settingsNote: string): Promise
   if (matches.length) lines.push("Likely matches:", ...matches.map((s) => box.line(s, 110)));
   else if (!open.length) lines.push("No save matches these words.");
   if (settingsNote) lines.push(settingsNote);
-  return { context: lines.join("\n"), matches: others, ranks, topic: q.noteId ? null : wholeTopic(q.text, topics.map((t) => t.name)) };
+  return { context: lines.join("\n"), matches: others, ranks, topic: q.noteId ? null : wholeTopic(q.text, topics.map((t) => t.name)), lastIds: last.map((s) => s.id) };
 }
 
 function statusFor(name: string, args: Record<string, unknown>, box: Toolbox): string {
@@ -168,6 +194,20 @@ function statusFor(name: string, args: Record<string, unknown>, box: Toolbox): s
     case "look_again": return `Looking at ${title} again…`;
     case "web_search": return "Searching the web…";
     default: return "Doing it…";
+  }
+}
+
+/** The answering model often skips this, so a small one is asked again, with nothing but the user's own message to go on. */
+async function noteAboutUser(q: Question, box: Toolbox, router: Router): Promise<void> {
+  const known = box.c.memories.map((m, i) => `M${i + 1} ${oneLine(m.text)}`).join("; ") || "nothing";
+  const reply = await router.quick(q.choice, {
+    system: `You keep a short list of lasting facts about the user of an app. If their message states something about themselves that will still matter next week (what they like, are learning, do, own, plan, or where they live), call remember with it in a few words, like "Learning to cook Thai food". If it only asks or orders something, reply: none. Never guess. Never note health, religion, politics, sexuality or money. Already known: ${known}`,
+    history: [], question: clip(q.text, 1000), steps: [], tools: toolSpecs({ web: false, eyes: false }).filter((t) => t.name === "remember"),
+    allowTools: true, maxTokens: 500,
+  });
+  for (const c of (reply?.calls ?? []).slice(0, 3)) {
+    // The call saw only what the user typed, so it can't have come from a reel.
+    if (c.name === "remember" && !c.bad) await box.run("remember", { ...c.args, asked: q.text });
   }
 }
 
@@ -185,11 +225,15 @@ export async function answer(
     const intro = `collect_facts already ran for "${start.topic}":\n`;
     if (box.coverage) collected = { small: intro + clipTokens(result.small, SMALL_RESULTS - 200), large: intro + result.large };
   }
+  // Said again right before the question: small models forget what came first.
+  const reminder = wantsMore(q.text)
+    ? 'Write the answer in two parts. First, only what the save itself says, not interpreted, cited. Then the line "Not in the reel:" and under it what you can add yourself to help: explanations or tips you are certain of, never a list of what the reel lacks.'
+    : 'Only what a save states goes unlabelled. Anything you add goes last, under "Not in the reel:".';
   /** The question itself is never cut, only what comes before it. */
   const asking = (small: boolean) => {
     const question = small ? clipTokens(q.text, 1000) : q.text;
     const context = small ? clipTokens(start.context, Math.max(400, (collected ? 900 : 1500) - tokens(question))) : start.context;
-    return [context, ...(collected ? [small ? collected.small : collected.large] : []), `Question: ${question}`].join("\n\n");
+    return [context, ...(collected ? [small ? collected.small : collected.large] : []), `${reminder}\nQuestion: ${question}`].join("\n\n");
   };
 
   const steps: { route: string; raw: unknown; calls: Step["calls"] }[] = [];
@@ -210,7 +254,7 @@ export async function answer(
         steps: steps.map((s, i) => ({ ...s, results: results[i] })),
         tools,
         allowTools: call < MAX_CALLS - 1,
-        maxTokens: r.room === "small" ? 1400 : 4000,
+        maxTokens: r.room === "small" ? 1800 : 4000,
       };
     };
     let shown = false;
@@ -248,14 +292,18 @@ export async function answer(
     emit({ type: "status", text: "Writing the answer…" });
   }
 
+  if (aboutSelf(q.text) && !cut && !box.used.has("remember") && !box.used.has("forget")) await noteAboutUser(q, box, router);
+
   const written = cut?.text ?? reply?.text ?? "";
-  const { text, saves } = cite(written, box);
+  const { text: plain, saves } = cite(written, box);
+  const mixed = wantsMore(q.text) && !cut && plain !== "" && (saves.length > 0 || box.readSaves.size > 0) && !box.actions.some((a) => a.note_id) && !LABEL.test(plain);
+  const text = mixed ? `${plain}\n\nSome of this may be the AI's own explanation, not from the reel.` : plain;
   // Nothing cited, but only a save or two were read: the answer is about those.
   const about = saves.length ? saves : box.readSaves.size <= 3 ? await box.loadSaves([...box.readSaves]) : [];
   const brief = (s: SaveRow) => ({ id: s.id, title: clip(oneLine(s.title), 90), platform: s.platform });
   // Only saves that fit the question nearly as well: with a clear match, others are just noise.
   const rank = start.ranks.get(about[0]?.id) ?? 0;
-  const others = about.length === 1 && !q.noteId && !box.coverage && !box.actions.length
+  const others = about.length === 1 && !q.noteId && !box.coverage && !box.actions.length && !start.lastIds.includes(about[0].id)
     ? start.matches.filter((s) => s.id !== about[0].id && (start.ranks.get(s.id) ?? 0) >= rank / 2).slice(0, 3).map(brief)
     : [];
   return {

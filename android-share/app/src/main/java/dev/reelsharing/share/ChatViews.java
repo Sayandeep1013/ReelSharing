@@ -166,7 +166,7 @@ final class ChatViews {
         JSONObject coverage = m.data.optJSONObject("coverage");
         if (coverage != null) {
             foot.append(foot.length() > 0 ? "   ·   " : "").append("FROM ").append(coverage.optInt("read"))
-                    .append(" OF ").append(coverage.optInt("total")).append(" SAVES");
+                    .append(" OF ").append(coverage.optInt("total")).append(coverage.optInt("total") == 1 ? " SAVE" : " SAVES");
         }
         JSONObject instead = m.data.optJSONObject("instead");
         if (instead != null) {

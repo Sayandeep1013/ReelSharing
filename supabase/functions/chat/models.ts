@@ -22,7 +22,7 @@ const OPENAI = "https://api.openai.com/v1/chat/completions";
 const MISTRAL = "https://api.mistral.ai/v1/chat/completions";
 
 export const ROUTES: Route[] = [
-  { id: "groq", provider: "groq", model: "openai/gpt-oss-120b", label: "Groq · GPT-OSS 120B", room: "small", url: GROQ, extra: { reasoning_effort: "low" } },
+  { id: "groq", provider: "groq", model: "openai/gpt-oss-120b", label: "Groq · GPT-OSS 120B", room: "small", url: GROQ, extra: { reasoning_effort: "medium" } },
   { id: "groq_small", provider: "groq", model: "openai/gpt-oss-20b", label: "Groq · GPT-OSS 20B", room: "small", url: GROQ, extra: { reasoning_effort: "low" } },
   { id: "gemini", provider: "gemini", model: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite", room: "large", url: GEMINI },
   { id: "openrouter_free", provider: "openrouter", model: "google/gemma-4-31b-it:free", label: "OpenRouter · Gemma 4 (free)", room: "large", url: OPENROUTER },

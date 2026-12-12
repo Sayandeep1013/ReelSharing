@@ -52,6 +52,7 @@ export interface Message {
   id: string;
   chat_id: string;
   role: "user" | "assistant";
+  reply_to: string | null; // the question an answer belongs to
   text: string;
   data: Record<string, unknown>;
   created_at: string;
@@ -261,13 +262,13 @@ export class Store implements RouterStore {
   }
 
   async messages(chatId: string, limit = 100): Promise<Message[]> {
-    const rows = await this.get(this.db.from("chat_messages").select("id, chat_id, role, text, data, created_at")
+    const rows = await this.get(this.db.from("chat_messages").select("id, chat_id, role, reply_to, text, data, created_at")
       .eq("user_id", this.user).eq("chat_id", chatId).order("created_at", { ascending: false }).limit(limit));
     return (rows ?? []).reverse();
   }
 
   async answerTo(questionId: string): Promise<Message | null> {
-    return await this.get(this.db.from("chat_messages").select("id, chat_id, role, text, data, created_at")
+    return await this.get(this.db.from("chat_messages").select("id, chat_id, role, reply_to, text, data, created_at")
       .eq("user_id", this.user).eq("reply_to", questionId).maybeSingle());
   }
 
@@ -291,14 +292,14 @@ export class Store implements RouterStore {
   }
 
   async question(id: string): Promise<Message | null> {
-    return await this.get(this.db.from("chat_messages").select("id, chat_id, role, text, data, created_at")
+    return await this.get(this.db.from("chat_messages").select("id, chat_id, role, reply_to, text, data, created_at")
       .eq("user_id", this.user).eq("id", id).eq("role", "user").maybeSingle());
   }
 
   async addAnswer(chatId: string, questionId: string, text: string, data: Row): Promise<Message> {
     const row = await this.get(this.db.from("chat_messages").insert({
       chat_id: chatId, user_id: this.user, role: "assistant", reply_to: questionId, text, data,
-    }).select("id, chat_id, role, text, data, created_at").single());
+    }).select("id, chat_id, role, reply_to, text, data, created_at").single());
     await this.get(this.db.from("chats").update({ updated_at: new Date().toISOString() }).eq("user_id", this.user).eq("id", chatId));
     return row;
   }

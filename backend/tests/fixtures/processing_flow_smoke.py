@@ -56,7 +56,7 @@ def logic(kind, text):
             tests.append(logic(inner_kind, inner[:-1]))
         else:
             field, op, value = part.split(".", 2)
-            tests.append(lambda row, f=field, check=compare(field, op, value.strip('"')): check(row.get(f)))
+            tests.append(lambda row, f=field, check=compare(field, op, int(value) if value.isdigit() else value.strip('"')): check(row.get(f)))
     combine = all if kind == "and" else any
     return lambda row: combine(test(row) for test in tests)
 

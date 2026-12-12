@@ -32,7 +32,8 @@ SYNC_COLUMNS = (
     "error_message, error_code, category, summary, key_points, important_moments, visible_text, "
     "review_questions, resources, intent, next_actions, user_state, open_count, last_opened_at, remind_at, "
     "evidence, metadata, ai_keys, created_at, updated_at, note_tags(tag, source), "
-    "note_frames(frame_index, timestamp_seconds, public_url, description), note_collections(collection_id)"
+    "note_frames(frame_index, timestamp_seconds, public_url, description), note_collections(collection_id), "
+    "note_topics(topics(name))"
 )
 # Collection-level ops: note_id is ignored (the phone sends "").
 COLLECTION_OPS = ("collection_create", "collection_rename", "collection_delete")

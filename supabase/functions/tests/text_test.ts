@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fit, localTime, sameName, spread, typedByUser, zoneOr } from "../chat/text.ts";
-import { clipTokens, historyFor, resultsFor, wholeTopic } from "../chat/agent.ts";
+import { aboutSelf, clipTokens, historyFor, resultsFor, unname, wholeTopic } from "../chat/agent.ts";
 import { tokens } from "../chat/router.ts";
 import type { Message } from "../chat/store.ts";
 
@@ -60,6 +60,18 @@ test("a question about every save on a topic is recognised", () => {
   assert.equal(wholeTopic("मेरी सभी शतरंज रील", topics), "शतरंज");
   assert.equal(wholeTopic("who played in the chess reel", topics), null);
   assert.equal(wholeTopic("list all my cooking reels", topics), null);
+});
+
+test("short names at the start of a line go, look-alikes stay", () => {
+  const box = { saveOf: (r: unknown) => (r === "S4" ? { title: "T1 BuZz Clutch" } as never : null), todoOf: (r: string) => (r === "T1" ? "Watch the match" : null) };
+  assert.equal(unname("**S4 – “T1 BuZz Clutch”**", box), "**“T1 BuZz Clutch”** [S4]");
+  assert.equal(unname("- T1: Watch the match\n2. **T1** - Watch the match\n* **T1:** Watch the match", box), "- Watch the match\n2. Watch the match\n* Watch the match");
+  for (const same of ["T1 – YFP 6", "T1: the team won", "S3: cloud storage", "T1 BuZz played"]) assert.equal(unname(same, box), same);
+});
+
+test("a message about the user themselves is noticed", () => {
+  for (const yes of ["im learning neon in valorant btw", "I’m vegetarian", "what next? my favourite agent is Jett", "मुझे शतरंज पसंद है", "mujhe chess pasand hai"]) assert.ok(aboutSelf(yes), yes);
+  for (const no of ["who played in the chess reel", "find the image about Miami", "which reels did i save", "show the swim one"]) assert.ok(!aboutSelf(no), no);
 });
 
 test("history starts with the user and drops old numbering", () => {

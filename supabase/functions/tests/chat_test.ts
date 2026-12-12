@@ -170,6 +170,24 @@ test("a save with nothing of the kind asked for is named, with what it has", asy
   });
 });
 
+test("the tools' short names never reach the user", async () => {
+  const t = await ask("whats still open on my to-dos", (s, n) => {
+    if (n === 0) return { calls: [["list_todos", {}]] };
+    const r = lastResult(s);
+    const save = r.match(/(S\d+) "Shadow Slave/)![1], todo = r.match(/(T\d+) \[open\] Read chapter one/)![1];
+    return { text: `${save} – “Shadow Slave: is Sunny a good protagonist?”\n- ${todo}: Read chapter one\n- **${todo}:** Read chapter one [${todo}]\n\nT1: BuZz won 6 – 1.` };
+  });
+  assert.equal(t.done.text, "“Shadow Slave: is Sunny a good protagonist?” [1]\n- Read chapter one\n- Read chapter one\n\nT1: BuZz won 6 – 1.");
+  assert.equal(t.done.data.saves[0].id, ids.slave);
+});
+
+test("a follow-up about the same save doesn't offer others", async () => {
+  const chat_id = crypto.randomUUID();
+  await ask("that web design idea", (s) => ({ text: `This one [${refFor(s, "Web design idea 1\\\\")}].` }), { chat_id });
+  const again = await ask("what else is in that web design idea", (s) => ({ text: `More [${refFor(s, "Web design idea 1\\\\")}].` }), { chat_id });
+  assert.deepEqual(again.done.data.others, []);
+});
+
 test("other saves are offered only when they fit nearly as well", async () => {
   const clear = await ask("who were the players in the chess reel", (s) => ({ text: `Carlsen [${refFor(s, "Insane queen")}].` }));
   assert.deepEqual(clear.done.data.others, []);

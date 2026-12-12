@@ -111,6 +111,7 @@ public final class WrappedActivity extends Activity {
 
         share = Sheet.button(this, "Share this card", false, v -> share());
         root.addView(share, Sheet.wide(this, 12));
+        root.setPadding(side, Sheet.px(this, 10), side, Sheet.px(this, 14));
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             int top;
             int bottom;

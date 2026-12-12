@@ -4,6 +4,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -111,6 +113,35 @@ public final class ProfileTest {
             }
             assertArrayEquals("same saves, same map", at, Interests.layout(room, links, width, height, 2));
         }
+    }
+
+    @Test public void topicsThatShareSavesSitTogether() {
+        // Five reels with three topics each: every topic's nearest neighbour is one of its own.
+        int n = 15;
+        float[] room = new float[n];
+        Arrays.fill(room, 100);
+        List<Interests.Link> links = new ArrayList<>();
+        for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) if (i % 5 == j % 5) links.add(link(i, j));
+        float[][] at = Interests.layout(room, links, 974, 1200, 5);
+        for (int i = 0; i < n; i++) {
+            int near = -1;
+            for (int j = 0; j < n; j++) {
+                if (j != i && (near < 0 || apart(at, i, j) < apart(at, i, near))) near = j;
+            }
+            assertEquals("next to " + i, i % 5, near % 5);
+        }
+    }
+
+    private static Interests.Link link(int from, int to) {
+        Interests.Link link = new Interests.Link();
+        link.from = from;
+        link.to = to;
+        link.shared = 1;
+        return link;
+    }
+
+    private static double apart(float[][] at, int a, int b) {
+        return Math.hypot(at[a][0] - at[b][0], at[a][1] - at[b][1]);
     }
 
     @Test public void wrappedNeedsTenFinishedSaves() throws Exception {

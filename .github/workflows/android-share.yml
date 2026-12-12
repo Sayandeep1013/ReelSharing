@@ -42,6 +42,15 @@ jobs:
       - name: Build and lint the Android app
         run: gradle --no-daemon :app:assembleDebug :app:lintDebug :app:assembleRelease :app:lintRelease :app:testReleaseUnitTest
 
+      - name: Keep the pictures of the screens
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-screens
+          path: android-share/app/build/screens
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Verify release signing with a disposable CI key
         run: |
           set -euo pipefail

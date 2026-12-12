@@ -63,6 +63,14 @@ public final class Reminders extends BroadcastReceiver {
                 if (notify(context, note)) keep.add(key);
             }
         }
+        // Removed, moved or finished since: its notification has nothing left to say.
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        Set<String> still = new HashSet<>();
+        for (String key : keep) still.add(key.substring(0, key.indexOf('|')));
+        for (String key : shown) {
+            String id = key.substring(0, key.indexOf('|'));
+            if (manager != null && !still.contains(id)) manager.cancel("reminder", id.hashCode());
+        }
         if (!keep.equals(shown)) prefs.edit().putStringSet(SHOWN, keep).apply();
 
         AlarmManager alarms = context.getSystemService(AlarmManager.class);

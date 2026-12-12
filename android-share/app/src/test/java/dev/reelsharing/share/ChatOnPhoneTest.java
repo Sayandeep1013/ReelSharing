@@ -211,6 +211,11 @@ public final class ChatOnPhoneTest {
         notifications.cancelAll();
         Reminders.arm(context);
         assertEquals("shown once", 0, shadowOf(notifications).size());
+        save(note().put("id", "due").put("remind_at", Times.iso(System.currentTimeMillis() - HOUR)));
+        Reminders.arm(context);
+        assertEquals(1, shadowOf(notifications).size());
+        vault.setReminder("due", -1);
+        assertEquals("removed, so its notification goes", 0, shadowOf(notifications).size());
 
         // Moved: it counts as a new reminder, and it's now the next one.
         vault.setReminder(NOTE, next - 2 * HOUR);

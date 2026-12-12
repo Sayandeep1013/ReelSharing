@@ -62,6 +62,10 @@ question that got no answer is taken back, so trying again works.
   cut to the parts that fit the question.
 - `collect_facts` goes through **every** save on a topic and reports "facts read from 12 of 14",
   shown under the answer. The model is told when a list doesn't fit.
+- A question with "all", "every", "list" or "across" that names one of the user's topics gets those
+  facts before the first model call, so a small model can't answer from one save and stop.
+- "Not the one? It could also be" lists only saves whose words fit at least half as well as the
+  answer's save.
 - `look_again` re-reads up to 5 stored frames. It never names anyone by face.
 - Explanations the model adds go under "Not in the reel:", general knowledge under
   "Not in your saves:", web results under "From the web:".

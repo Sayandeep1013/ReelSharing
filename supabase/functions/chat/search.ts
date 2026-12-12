@@ -47,8 +47,17 @@ async function byMeaning(query: string, limit: number, d: SearchDeps): Promise<s
 
 /** Saves that match, best first. One that both searches like goes above one only one of them does. */
 export async function findSaves(query: string, limit: number, d: SearchDeps): Promise<string[]> {
-  const lists = await Promise.all([d.store.searchWords(query, 30), byMeaning(query, 20, d)]);
+  return (await findRanked(query, limit, d)).ids;
+}
+
+/** The same, with how well each one's words match (0: found by meaning only). */
+export async function findRanked(query: string, limit: number, d: SearchDeps): Promise<{ ids: string[]; ranks: Map<string, number> }> {
+  const [byWords, meaning] = await Promise.all([d.store.searchWords(query, 30), byMeaning(query, 20, d)]);
+  const lists = [byWords.map((w) => w.id), meaning];
   const score = new Map<string, number>();
   for (const list of lists) list.forEach((id, i) => score.set(id, (score.get(id) ?? 0) + 1 / (10 + i)));
-  return [...score].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([id]) => id);
+  return {
+    ids: [...score].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([id]) => id),
+    ranks: new Map(byWords.map((w) => [w.id, w.rank])),
+  };
 }

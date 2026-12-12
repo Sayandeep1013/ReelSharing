@@ -158,9 +158,9 @@ export class Store implements RouterStore {
     return count ?? 0;
   }
 
-  async searchWords(query: string, limit: number): Promise<string[]> {
+  async searchWords(query: string, limit: number): Promise<{ id: string; rank: number }[]> {
     const rows = await this.get(this.db.rpc("search_saves", { p_user_id: this.user, p_query: query.slice(0, 500), p_limit: limit }));
-    return (rows ?? []).map((r: Row) => r.note_id);
+    return (rows ?? []).map((r: Row) => ({ id: r.note_id, rank: Number(r.rank) || 0 }));
   }
 
   async searchVector(kind: "meaning" | "jina", embedding: number[], limit: number): Promise<{ id: string; similarity: number }[]> {

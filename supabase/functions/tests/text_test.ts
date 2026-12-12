@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fit, localTime, sameName, spread, typedByUser, zoneOr } from "../chat/text.ts";
-import { clipTokens, historyFor, resultsFor } from "../chat/agent.ts";
+import { clipTokens, historyFor, resultsFor, wholeTopic } from "../chat/agent.ts";
 import { tokens } from "../chat/router.ts";
 import type { Message } from "../chat/store.ts";
 
@@ -51,6 +51,15 @@ test("on Groq the results of all tools stay inside its limit, newest in full fir
   assert.ok(fitted[1][0].length > fitted[0][0].length);
   assert.deepEqual(resultsFor("large", [[big]]), [["L"]]);
   assert.ok(tokens(clipTokens("नमस्ते ".repeat(2000), 500)) <= 510);
+});
+
+test("a question about every save on a topic is recognised", () => {
+  const topics = ["Design", "Web design", "Chess", "शतरंज"];
+  assert.equal(wholeTopic("List all the themes across my web-design reels", topics), "Web design");
+  assert.equal(wholeTopic("meri saari chess reels ke players", topics), "Chess");
+  assert.equal(wholeTopic("मेरी सभी शतरंज रील", topics), "शतरंज");
+  assert.equal(wholeTopic("who played in the chess reel", topics), null);
+  assert.equal(wholeTopic("list all my cooking reels", topics), null);
 });
 
 test("history starts with the user and drops old numbering", () => {

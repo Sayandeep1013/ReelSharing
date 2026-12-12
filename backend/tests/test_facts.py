@@ -51,10 +51,11 @@ class FactCleaning(unittest.TestCase):
 
     def test_bad_items_are_skipped(self):
         raw = [None, "x", {"kind": "person"}, fact("villain", "Sunny"), fact("claim", "   "), fact("claim", 7),
-               fact("claim", "Tip", timestamp_seconds=999, source="dream"), fact("claim", "tip"),
+               fact("claim", "Tip", detail="one", timestamp_seconds=999, source="dream"), fact("claim", "tip", detail="two"),
+               fact("claim", "Screen text"),
                fact("claim", "a\x00b\ud800c", detail="  two \n lines ", timestamp_seconds=True)]
         self.assertEqual(clean_facts(raw, CHESS), [
-            {"kind": "claim", "name": "Tip", "detail": None, "source": "frame", "timestamp_seconds": None},
+            {"kind": "claim", "name": "Tip", "detail": "one", "source": "frame", "timestamp_seconds": None},
             {"kind": "claim", "name": "a bc", "detail": "two lines", "source": "speech", "timestamp_seconds": None}])
         for nothing in (None, {}, "facts", 3):
             self.assertEqual(clean_facts(nothing, CHESS), [])

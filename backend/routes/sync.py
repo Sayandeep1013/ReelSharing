@@ -164,6 +164,12 @@ def _apply(user_id: str, op: Op, background_tasks: BackgroundTasks) -> str | Non
         notes.do_mark_opened(user_id, note_id)
     elif op.type == "state":
         notes.do_update_memory(user_id, note_id, {"user_state": args.get("user_state")})
+    elif op.type == "remind":
+        raw = args.get("remind_at")
+        remind_at = parse_ts(raw) if isinstance(raw, str) else None
+        if remind_at is None and raw is not None:
+            raise _bad("remind_at must be a time, or null to clear it")
+        notes.do_update_memory(user_id, note_id, {"remind_at": remind_at})
     elif op.type == "action_done":
         if not isinstance(args.get("done"), bool):
             raise _bad("done must be true or false")

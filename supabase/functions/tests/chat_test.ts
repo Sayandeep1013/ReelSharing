@@ -88,12 +88,14 @@ interface Got {
 async function ask(text: string, script: Reply[] | ((s: Sent, n: number) => Reply), extra: Record<string, unknown> = {}, user = me): Promise<Got> {
   const fake = provider(script);
   const jobs: Promise<unknown>[] = [];
+  await must(db.from("ai_rests").delete().eq("user_id", user).select("route"));
   const response = await handle({ action: "ask", id: crypto.randomUUID(), chat_id: crypto.randomUUID(), text, zone: "Asia/Kolkata", ...extra }, {
     store: new Store(db, user), model: (r) => (r.provider === "anthropic" ? anthropic(r, fake.fetcher) : openaiCompatible(r, fake.fetcher)),
     embed: null, fetcher: fake.fetcher, background: (w) => jobs.push(w), now: () => NOW,
   });
   const raw = await response.text();
   await Promise.all(jobs);
+  if (fake.errors.length) throw fake.errors[0];
   if (!response.headers.get("content-type")?.includes("event-stream")) return { events: [], done: null, error: null, sent: fake.sent, status: response.status, body: JSON.parse(raw) };
   const events = raw.split("\n\n").filter(Boolean).map((e) => JSON.parse(e.slice(6)));
   return { events, done: events.find((e) => e.type === "done")?.message, error: events.find((e) => e.type === "error"), sent: fake.sent, status: 200, body: null };
@@ -326,7 +328,6 @@ test("no answer: the question is taken back, so trying again works", async () =>
   assert.equal(bad.error.code, "resting");
   assert.ok(bad.error.retry_at);
   assert.deepEqual(await new Store(db, me).messages(same.chat_id), []);
-  await must(db.from("ai_rests").delete().eq("user_id", me).select("route"));
   assert.equal((await ask("hello", [{ text: "Hi!" }], same)).done.text, "Hi!");
 });
 

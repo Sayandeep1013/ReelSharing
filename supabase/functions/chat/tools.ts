@@ -31,6 +31,7 @@ export interface PendingOp {
 }
 
 export const MAX_ACTIONS = 10;
+const MAX_OPEN_TODOS = 12; // per save, as in backend/routes/notes.py
 const DONE = "Done; the app shows it with Undo.";
 
 export interface Context extends SearchDeps {
@@ -448,6 +449,7 @@ export class Toolbox {
         if (!text) return "The to-do needs text.";
         const same = (t: Action) => !t.done && words(t.text).join(" ") === words(text).join(" ");
         if (save.next_actions.some(same)) return "That to-do is already there.";
+        if (save.next_actions.filter((t) => !t.done).length >= MAX_OPEN_TODOS) return `That save already has ${MAX_OPEN_TODOS} open to-dos, the most it can hold.`;
         const id = crypto.randomUUID().replaceAll("-", "").slice(0, 10);
         this.push("action_add", save, { action_id: id, text }, `To-do added: ${text}`);
         return DONE;

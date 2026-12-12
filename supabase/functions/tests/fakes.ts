@@ -64,13 +64,21 @@ function claude(reply: Reply): unknown[] {
 
 export function provider(script: Reply[] | ((sent: Sent, n: number) => Reply)) {
   const sent: Sent[] = [];
+  const errors: unknown[] = []; // a check that failed inside the script: the chat would take it for a broken provider
   const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     const headers = new Headers(init?.headers);
     const request = { url, auth: headers.get("authorization") ?? headers.get("x-api-key") ?? "", body: JSON.parse(String(init?.body)) };
-    const reply = typeof script === "function" ? script(request, sent.length) : script[sent.length];
-    sent.push(request);
-    if (!reply) throw new Error(`The fake provider has no reply number ${sent.length}`);
+    let reply: Reply;
+    try {
+      reply = typeof script === "function" ? script(request, sent.length) : script[sent.length];
+      if (!reply) throw new Error(`The fake provider has no reply number ${sent.length}`);
+    } catch (e) {
+      errors.push(e);
+      throw e;
+    } finally {
+      sent.push(request);
+    }
     if ("hang" in reply) {
       return await new Promise((_, no) => init?.signal?.addEventListener("abort", () => no(new DOMException("aborted", "AbortError"))));
     }
@@ -94,5 +102,5 @@ export function provider(script: Reply[] | ((sent: Sent, n: number) => Reply)) {
       : sse(openai(reply));
     return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
   }) as typeof fetch;
-  return { fetcher, sent };
+  return { fetcher, sent, errors };
 }

@@ -41,6 +41,41 @@ PROVIDERS = {
         "purpose": "Optional: finds useful links for each save",
         "get_key_url": "https://app.tavily.com/home",
     },
+    # The rest only answer questions in chat (supabase/functions/chat/models.ts has their models).
+    "gemini": {
+        "label": "Gemini", "required": False, "group": "chat", "paid": False,
+        "purpose": "Chat, free. Google may use what you send on its free tier to improve its products",
+        "get_key_url": "https://aistudio.google.com/apikey",
+    },
+    "openrouter": {
+        "label": "OpenRouter", "required": False, "group": "chat", "paid": True,
+        "purpose": "Chat: free models, and paid ones up to the monthly limit you set",
+        "get_key_url": "https://openrouter.ai/settings/keys",
+    },
+    "anthropic": {
+        "label": "Anthropic (Claude)", "required": False, "group": "chat", "paid": True,
+        "purpose": "Chat, paid: used up to the monthly limit you set",
+        "get_key_url": "https://platform.claude.com/settings/keys",
+    },
+    "openai": {
+        "label": "OpenAI", "required": False, "group": "chat", "paid": True,
+        "purpose": "Chat, paid: used up to the monthly limit you set",
+        "get_key_url": "https://platform.openai.com/api-keys",
+    },
+    "mistral": {
+        "label": "Mistral", "required": False, "group": "chat", "paid": True,
+        "purpose": "Chat, paid: used up to the monthly limit you set",
+        "get_key_url": "https://console.mistral.ai/api-keys",
+    },
+}
+
+# Asking about the chat's model checks the key and that the key may use the model, and costs nothing.
+_CHAT_CHECKS = {
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite", "x-goog-api-key"),
+    "openrouter": ("https://openrouter.ai/api/v1/key", "Authorization"),
+    "anthropic": ("https://api.anthropic.com/v1/models/claude-haiku-5-5", "x-api-key"),
+    "openai": ("https://api.openai.com/v1/models/gpt-6-luna", "Authorization"),
+    "mistral": ("https://api.mistral.ai/v1/models", "Authorization"),
 }
 
 NEEDS_KEY = "needs_ai_key"
@@ -263,6 +298,12 @@ async def check_key(provider: str, key: str):
             if provider in ("groq", "groq_vision"):
                 r = await client.get("https://api.groq.com/openai/v1/models",
                                      headers={"Authorization": f"Bearer {key}"})
+            elif provider in _CHAT_CHECKS:
+                url, header = _CHAT_CHECKS[provider]
+                headers = {header: f"Bearer {key}" if header == "Authorization" else key}
+                if provider == "anthropic":
+                    headers["anthropic-version"] = "2023-06-01"
+                r = await client.get(url, headers=headers)
             elif provider == "jina":
                 r = await client.post("https://api.jina.ai/v1/embeddings",
                                       headers={"Authorization": f"Bearer {key}"},
@@ -274,10 +315,15 @@ async def check_key(provider: str, key: str):
     except httpx.HTTPError as e:
         logger.warning("Key check for %s couldn't reach the provider: %s", provider, e)
         raise KeyCheckFailed(f"Couldn't reach {label} to check the key. Try again in a minute.", unreachable=True)
-    if r.status_code in (401, 403):
+    if provider in _CHAT_CHECKS and r.status_code == 403 and "scope" in r.text.lower():
+        return  # a key limited to chatting can't look models up, but it works
+    if r.status_code in (401, 403) or (r.status_code == 400 and "api key not valid" in r.text.lower()):
         raise KeyCheckFailed(f"{label} says this key isn't valid. Check you copied all of it.")
     if r.status_code in (402, 429, 432, 433):
         raise KeyCheckFailed(f"{label} accepted the key, but it has no quota left right now.")
+    if r.status_code == 404 and provider in _CHAT_CHECKS:
+        raise KeyCheckFailed(f"{label} accepted the key, but it can't use the model the chat needs. "
+                             "Check the key's project or workspace.")
     if r.status_code >= 400:
         logger.warning("Key check for %s: HTTP %s %s", provider, r.status_code, r.text[:200])
         raise KeyCheckFailed(f"{label} couldn't check this key right now (HTTP {r.status_code}). Try again later.",
@@ -310,7 +356,7 @@ def overview(user_id: str) -> dict:
     for provider, info in PROVIDERS.items():
         row = by_provider.get(provider) or {}
         keys.append({
-            "provider": provider, **info,
+            "provider": provider, "group": "saving", "paid": False, **info,
             "set": bool(row), "last4": row.get("last4"), "status": row.get("status"),
             "last_error": row.get("last_error"), "verified_at": row.get("verified_at"),
         })

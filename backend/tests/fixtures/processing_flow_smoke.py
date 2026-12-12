@@ -929,6 +929,14 @@ class LocalFirstSync(unittest.TestCase):
         self.assertEqual(reopened["user_state"], "opened")
         self.assertEqual(self.push(self.op("action_delete", nid, action_id="phone-a1"))["notes"][0]["next_actions"], [])
 
+    def test_reminders_are_set_moved_and_cleared(self):
+        nid = self.add_note()
+        row = self.push(self.op("remind", nid, remind_at="2027-01-05T03:30:00.000Z"))["notes"][0]
+        self.assertTrue(row["remind_at"].startswith("2027-01-05T03:30:00"))
+        bad = self.push(self.op("remind", nid, remind_at="soon"), self.op("remind", nid, remind_at=7))
+        self.assertEqual(self.outcomes(bad), ["rejected", "rejected"])
+        self.assertIsNone(self.push(self.op("remind", nid, remind_at=None))["notes"][0]["remind_at"])
+
     def test_gone_rejected_and_limits(self):
         mine, theirs = self.add_note(), self.add_note(user="u2")
         full = self.add_note(next_actions=[{"id": f"a{i}", "text": "t", "done": False} for i in range(12)])

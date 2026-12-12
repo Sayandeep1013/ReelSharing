@@ -34,6 +34,9 @@ def compare_key(field, value):
     return value
 
 def compare(field, op, want):
+    if op == "is":
+        assert want == "null"
+        return lambda v: v is None
     return lambda v: v is not None and COMPARE[op](compare_key(field, v), compare_key(field, want))
 
 def split_top(text):

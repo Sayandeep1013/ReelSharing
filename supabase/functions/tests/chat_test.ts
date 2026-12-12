@@ -155,8 +155,11 @@ test("a model for big questions writes the answer; the everyday one picked the t
     if (n === 0) return { calls: [["collect_facts", { topic: "web design" }]] };
     assert.ok(s.url.includes("anthropic"), s.url);
     assert.equal(s.auth, "sk-ant");
-    assert.match(JSON.stringify(s.body.messages.at(-1)), /Tools already ran[\s\S]*Brutalism/);
-    if (n === 1) return { calls: [["read_save", { save: "S1" }]] };
+    if (n === 1) {
+      // What the everyday model's tools found is told to Claude in words.
+      assert.match(JSON.stringify(s.body.messages.at(-1)), /Tools already ran[\s\S]*Brutalism/);
+      return { calls: [["read_save", { save: "S1" }]] };
+    }
     // Claude's own turn comes back as it was, thinking included, followed by the result.
     const [turn, result] = s.body.messages.slice(-2);
     assert.equal(turn.content[0].type, "thinking");

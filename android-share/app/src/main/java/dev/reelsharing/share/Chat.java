@@ -9,6 +9,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.util.TimeZone;
 import java.util.UUID;
@@ -101,6 +102,7 @@ final class Chat {
         Vault vault = Vault.get(app);
         long until = System.currentTimeMillis() + GIVE_UP_MS;
         JSONObject[] end = new JSONObject[1];
+        int silent = 0;
         while (true) {
             try {
                 JSONObject body = new JSONObject().put("action", "ask").put("id", question.id).put("chat_id", question.chatId)
@@ -138,6 +140,9 @@ final class Chat {
                 }
             } catch (UnknownHostException | ConnectException e) {
                 return why("offline", "You're offline. The chat needs the internet.", null);
+            } catch (SocketTimeoutException e) {
+                // Connected, but nothing gets through: the first may be an old connection, the second isn't.
+                if (++silent == 2) return why("offline", "Your internet isn't responding. The chat needs it.", null);
             } catch (Exception e) {
                 android.util.Log.w("ReelSharing", "Chat: connection lost, asking again: " + e.getMessage());
             }

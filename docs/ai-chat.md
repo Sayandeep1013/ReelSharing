@@ -127,8 +127,13 @@ An answer and its actions are stored in one database transaction, so an action h
 once, however often the answer arrives. Answers asked on another phone are shown but not carried
 out again.
 
-Reminders use an alarm that may ring a few minutes late while the phone sleeps. Exact alarms need a
-special permission that isn't worth asking for here.
+Reminders use an exact alarm. An ordinary one was 1:45 late for a reminder 3 minutes away, and Android
+lets it be up to an hour late for one set for tomorrow. The permission (`USE_EXACT_ALARM`, Android 13 and
+later) is given at install without a question. On Google Play it is only allowed for alarm, timer and
+calendar apps, so a Play version would have to ask for `SCHEDULE_EXACT_ALARM` instead.
+
+While an answer is being made the server sends an empty comment every 5 seconds. The phone gives up on a
+connection after 20 silent seconds, tries once more, and then says the internet isn't responding.
 
 ## Tests
 

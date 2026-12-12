@@ -159,26 +159,37 @@ async function ask(body: Body, d: Deps): Promise<Response> {
 
 type Sent = Event | { type: "done"; message: Message } | { type: "error"; code: string; message: string; retry_at: string | null };
 
-/** Server-sent events. The work goes on if the phone goes away, so the answer is there when it's back. */
+const SIGN_OF_LIFE_MS = 5000;
+
+/**
+ * Server-sent events. The work goes on if the phone goes away, so the answer is there when it's back.
+ * A comment now and then says the line is alive: the phone gives up on one that is silent for 20 s.
+ */
 function stream(work: (send: (event: Sent) => void) => Promise<void>, d: Deps): Response {
   const encoder = new TextEncoder();
   let open = true;
+  let pulse: ReturnType<typeof setInterval> | undefined;
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
-      const send = (event: Sent) => {
+      const write = (text: string) => {
         if (!open) return;
         try {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+          controller.enqueue(encoder.encode(text));
         } catch {
           open = false;
         }
       };
+      const send = (event: Sent) => write(`data: ${JSON.stringify(event)}\n\n`);
+      write(": here\n\n");
+      pulse = setInterval(() => write(": here\n\n"), SIGN_OF_LIFE_MS);
       d.background(work(send).finally(() => {
+        clearInterval(pulse);
         if (open) controller.close();
         open = false;
       }));
     },
     cancel() {
+      clearInterval(pulse);
       open = false;
     },
   });

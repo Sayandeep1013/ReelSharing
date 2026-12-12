@@ -37,6 +37,15 @@ public final class ChatTextTest {
         assertEquals(ChatText.LABEL, ChatText.style("Not in your saves:\nParis.").spans.get(0).kind);
     }
 
+    @Test public void singleStarsGoAwayOnlyAroundWords() {
+        assertEquals("All 23 are open.", ChatText.style("*All 23 are open.*").text.toString());
+        assertEquals("•  Read it now", ChatText.style("* Read *it* now").text.toString());
+        for (String same : new String[]{"2*3*4", "5 * 3 * 2", "a* b*", "*"}) assertEquals(same, ChatText.style(same).text.toString());
+        ChatText.Styled bold = ChatText.style("**Grid** and *flow*");
+        assertEquals("Grid and flow", bold.text.toString());
+        assertEquals("Grid", cut(bold, bold.spans.get(0)));
+    }
+
     @Test public void oddTextNeverBreaks() {
         for (String odd : new String[]{"", "\n\n", "**", "[99999999999]", "|", "||", "- ", "# ", "[1", "`", "**a", "|---|"}) {
             ChatText.Styled s = ChatText.style(odd);

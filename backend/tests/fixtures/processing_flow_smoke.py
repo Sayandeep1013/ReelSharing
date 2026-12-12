@@ -305,6 +305,12 @@ class ReelEndToEnd(unittest.TestCase):
             return [{**frame, "description": "Apples and a mixing bowl"} for frame in frames]
 
         async def llm(**kwargs):
+            if kwargs["model"] == "openai/gpt-oss-20b":  # the facts step, after the save is done
+                prompt = kwargs["messages"][0]["content"]
+                assert "[1] Add two apples." in prompt and "Apples and a mixing bowl" in prompt
+                reply = {"topics": ["cooking"], "facts": [{"kind": "technique", "name": "Add apples", "detail": None,
+                                                           "source": "speech", "timestamp_seconds": 1}]}
+                return NS(choices=[NS(message=NS(content=json.dumps(reply)))])
             assert "Add two apples" in kwargs["messages"][1]["content"]
             result = {"title":"Apple recipe", "category":"Other", "summary":"A test recipe.", "key_points":["Add apples"],
                 "suggested_tags":["Cooking"], "content_details":{"type":"recipe","fields":{"ingredients":[
@@ -340,6 +346,9 @@ class ReelEndToEnd(unittest.TestCase):
         self.assertEqual(self.db.transitions[nid], ["pending", "downloading", "extracting", "transcribing",
             "analyzing", "analyzing", "embedding", "summarizing", "researching", "done"])
         self.assertEqual(row["evidence"], "video")
+        self.assertEqual([f["name"] for f in self.db.tables["note_facts"] if f["note_id"] == nid], ["Add apples"])
+        topics = {t["id"]: t["name"] for t in self.db.tables["topics"]}
+        self.assertEqual([topics[t["topic_id"]] for t in self.db.tables["note_topics"] if t["note_id"] == nid], ["Cooking"])
         self.assertTrue(any(e["chunk_type"] == "summary" for e in self.db.tables["note_embeddings"] if e["note_id"] == nid))
         other = {"Authorization":"Bearer u2"}
         self.assertEqual(self.client.get(f"/notes/{nid}", headers=other).status_code, 404)

@@ -1,0 +1,37 @@
+name: Database tests
+
+on:
+  pull_request:
+    paths:
+      - 'supabase/**'
+      - '.github/workflows/database.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up a fresh database from schema.sql
+        run: |
+          psql -v ON_ERROR_STOP=1 -q -f supabase/tests/stub.sql
+          psql -v ON_ERROR_STOP=1 -q -f supabase/schema.sql
+      - name: The newest migration can run twice
+        run: psql -v ON_ERROR_STOP=1 -q -f "$(ls supabase/migrations/*.sql | sort | tail -1)"
+      - name: Facts, topics and search
+        run: psql -v ON_ERROR_STOP=1 -q -f supabase/tests/reel_facts.sql

@@ -1,4 +1,5 @@
 """Offline FastAPI smoke test; run from the backend directory with PYTHONPATH=."""
+import asyncio
 import copy
 import json
 import operator
@@ -95,6 +96,11 @@ class Query:
         self.filters.append((field, compare(field, "lt", value)))
         return self
 
+    def is_(self, field, value):
+        assert value == "null"
+        self.filters.append((field, lambda v: v is None))
+        return self
+
     def gt(self, field, value):
         self.filters.append((field, compare(field, "gt", value)))
         return self
@@ -143,6 +149,7 @@ class Query:
                 if self.name == "notes":
                     row.setdefault("user_state", "new"); row.setdefault("open_count", 0)
                     row.setdefault("next_actions", []); row.setdefault("evidence", "video")
+                    row.setdefault("facts_version", None); row.setdefault("facts_attempts", 0)
                     row.setdefault("updated_at", self.db.tick())
                 row.setdefault("id", str(uuid.uuid4()))
                 table.append(row)
@@ -194,7 +201,8 @@ class FakeSupabase:
     def __init__(self):
         self.tables = {key: [] for key in ("notes", "note_frames", "note_tags", "note_embeddings", "user_memory",
                                            "user_ai_keys", "user_ai_usage", "deleted_notes", "applied_ops",
-                                           "collections", "note_collections")}
+                                           "collections", "note_collections", "topics", "note_topics",
+                                           "note_facts")}
         self.free_reels_left = 5   # claim_free_reel allowance in this fixture
         self.own_keys = {}         # user_id -> [{provider, secret, status}] as get_user_ai_keys returns
         self.uploaded, self.transitions = {}, {}
@@ -228,6 +236,21 @@ class FakeSupabase:
                 note["ai_keys"] = "free"
                 return NS(data=True)
             return NS(execute=claim)
+        if name == "replace_note_facts":
+            def replace():
+                nid = params["p_note_id"]
+                note = next((n for n in self.tables["notes"]
+                             if n["id"] == nid and n["user_id"] == params["p_user_id"]), None)
+                if not note:
+                    return NS(data=False)
+                for table in ("note_facts", "note_topics"):
+                    self.tables[table] = [r for r in self.tables[table] if r["note_id"] != nid]
+                self.tables["note_facts"] += [{"note_id": nid, **f} for f in copy.deepcopy(params["p_facts"])]
+                self.tables["note_topics"] += [{"note_id": nid, "topic_id": t} for t in params["p_topic_ids"]]
+                note.update(facts_version=params["p_version"], facts_at=datetime.now(timezone.utc).isoformat(),
+                            facts_attempts=0, updated_at=self.tick())
+                return NS(data=True)
+            return NS(execute=replace)
         return NS(execute=lambda: NS(data=[]))
 
     def get_user(self, token):
@@ -259,9 +282,11 @@ class ReelEndToEnd(unittest.TestCase):
         self.db = FakeSupabase()
         self.client = TestClient(app)
         self.headers = {"Authorization": "Bearer u1"}
-        for module in (notes, process, processor, memory, ai_keys, collections, collections_routes):
+        for module in (notes, process, processor, memory, ai_keys, collections, collections_routes, facts):
             p = patch.object(module, "supabase", self.db)
             p.start(); self.addCleanup(p.stop)
+        p = patch.object(facts, "start_upgrade", return_value=0)  # tested in ReelFacts
+        p.start(); self.addCleanup(p.stop)
         self.work = tempfile.TemporaryDirectory()
         self.addCleanup(self.work.cleanup)
         self.clip = pathlib.Path(self.work.name) / "fixture.mp4"
@@ -677,16 +702,120 @@ class ReelEndToEnd(unittest.TestCase):
         self.assertEqual(self.client.post("/process/upload", files=files, headers=self.headers).status_code, 400)
         self.assertEqual(self.db.tables["notes"], [])
 
+class ReelFacts(unittest.TestCase):
+    """Reading saves for facts and topics (docs/reel-facts.md)."""
+    def setUp(self):
+        self.db = FakeSupabase()
+        self.client = TestClient(app)
+        self.headers = {"Authorization": "Bearer u1"}
+        for module in (notes, process, processor, memory, ai_keys, sync, collections, collections_routes, facts):
+            p = patch.object(module, "supabase", self.db)
+            p.start(); self.addCleanup(p.stop)
+        for module, name, value in ((facts, "PAUSE_S", 0), (facts.summarizer, "_complete", self.llm),
+                                    (collections, "start_backfill", lambda *a, **k: 0)):
+            p = patch.object(module, name, value)
+            p.start(); self.addCleanup(p.stop)
+        facts._upgrading.clear()
+        self.db.own_keys["u1"] = [{"provider": "groq", "secret": "gsk_own_fixture_key_1234", "status": "ok"}]
+        self.calls, self.fail = [], None
+
+    async def llm(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.fail:
+            raise self.fail
+        reply = {"topics": ["chess"], "facts": [
+            {"kind": "person", "name": "Carlsen", "detail": None, "source": "screen", "timestamp_seconds": 3},
+            {"kind": "person", "name": "Anand", "detail": None, "source": "screen", "timestamp_seconds": 3}]}
+        return NS(choices=[NS(message=NS(content=json.dumps(reply)))])
+
+    def add_note(self, user="u1", **fields):
+        row = {"user_id": user, "status": "done", "title": "Endgame", "intent": "learn", "created_at": self.db.tick(),
+               "transcript": [{"start": 3, "text": "Carlsen to move"}]}
+        return self.db.table("notes").insert({**row, **fields}).execute().data[0]["id"]
+
+    def open_app(self):
+        r = self.client.get("/sync/changes?visit=true", headers=self.headers)
+        self.assertEqual(r.status_code, 200, r.text)
+
+    def test_old_saves_are_upgraded_on_a_visit_a_few_a_day(self):
+        ids = [self.add_note() for _ in range(facts.UPGRADES_PER_DAY + 3)]
+        skipped = [self.add_note(status="failed"), self.add_note(user="u2"), self.add_note(facts_attempts=3)]
+        self.open_app()
+        done = {n["id"] for n in self.db.tables["notes"] if n["facts_version"]}
+        self.assertEqual(done, set(ids[3:]))  # the newest first, and no more than a day's share
+        self.assertFalse(done & set(skipped))
+        self.open_app()
+        self.assertEqual(len(self.calls), facts.UPGRADES_PER_DAY)
+        # A day later the rest follow.
+        for note in self.db.tables["notes"]:
+            if note.get("facts_at"):
+                note["facts_at"] = (datetime.now(timezone.utc) - timedelta(days=1, minutes=1)).isoformat()
+        self.open_app()
+        self.assertEqual(len(self.calls), len(ids))
+        # One shared topic for all of them, and the player the save never mentions was dropped.
+        self.assertEqual([t["name"] for t in self.db.tables["topics"]], ["Chess"])
+        self.assertEqual({f["name"] for f in self.db.tables["note_facts"]}, {"Carlsen"})
+        self.assertEqual(self.calls[0]["model"], "openai/gpt-oss-20b")
+
+    def test_no_own_key_no_upgrade(self):
+        self.db.own_keys.clear()
+        self.add_note()
+        self.open_app()
+        self.assertEqual(self.calls, [])
+
+    def test_a_limit_stops_the_pass_without_blaming_the_key_or_the_save(self):
+        self.fail = type("Limited", (Exception,), {"status_code": 429})("slow down")
+        for _ in range(3):
+            self.add_note()
+        self.open_app()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual({n["facts_attempts"] for n in self.db.tables["notes"]}, {0})
+        self.assertEqual(self.db.tables["user_ai_keys"], [])
+        self.fail = None
+        self.open_app()
+        self.assertTrue(all(n["facts_version"] for n in self.db.tables["notes"]))
+
+    def test_a_save_that_keeps_failing_is_left_alone(self):
+        self.fail = RuntimeError("odd reply")
+        self.add_note()
+        for _ in range(5):
+            self.open_app()
+        self.assertEqual(len(self.calls), facts.MAX_ATTEMPTS)
+        self.assertEqual(self.db.tables["notes"][0]["status"], "done")
+
+    def test_the_visit_works_before_the_migration_is_applied(self):
+        self.add_note()
+        with patch.object(facts, "pending", side_effect=RuntimeError("column notes.facts_at does not exist")):
+            self.open_app()
+        self.assertEqual(self.calls, [])
+
+    def test_a_new_reel_keeps_its_on_screen_text_and_facts(self):
+        frame = {"index": 0, "timestamp_seconds": 3, "public_url": "x", "description": "A board", "ocr_text": "CARLSEN"}
+        nid = self.add_note(transcript=[], facts_version=None)
+        asyncio.run(processor._save_frames_to_db(nid, [frame]))
+        with ai_keys.using(ai_keys.own_keys("u1")):
+            asyncio.run(facts.extract_quietly("u1", nid))
+        self.assertEqual(self.db.tables["note_frames"][0]["ocr_text"], "CARLSEN")
+        self.assertIn("[3] CARLSEN", self.calls[0]["messages"][0]["content"])
+        self.assertEqual([f["name"] for f in self.db.tables["note_facts"]], ["Carlsen"])
+        self.fail = RuntimeError("busy")
+        with ai_keys.using(ai_keys.own_keys("u1")):
+            asyncio.run(facts.extract_quietly("u1", nid))  # never raises
+        self.assertEqual(self.db.tables["notes"][0]["status"], "done")
+
+
 class LocalFirstSync(unittest.TestCase):
     """GET /sync/changes and POST /sync/ops (docs/local-first-sync.md)."""
     def setUp(self):
         self.db = FakeSupabase()
         self.client = TestClient(app)
         self.headers = {"Authorization": "Bearer u1"}
-        for module in (notes, process, processor, memory, ai_keys, sync, collections, collections_routes):
+        for module in (notes, process, processor, memory, ai_keys, sync, collections, collections_routes, facts):
             p = patch.object(module, "supabase", self.db)
             p.start(); self.addCleanup(p.stop)
         p = patch.object(sync, "utcnow", lambda: self.db.clock)  # one clock for the server and the fake database
+        p.start(); self.addCleanup(p.stop)
+        p = patch.object(facts, "start_upgrade", return_value=0)  # tested in ReelFacts
         p.start(); self.addCleanup(p.stop)
 
     def add_note(self, user="u1", **fields):
@@ -819,10 +948,12 @@ class LivingCollections(unittest.TestCase):
         self.db = FakeSupabase()
         self.client = TestClient(app)
         self.headers = {"Authorization": "Bearer u1"}
-        for module in (notes, process, processor, memory, ai_keys, sync, collections, collections_routes):
+        for module in (notes, process, processor, memory, ai_keys, sync, collections, collections_routes, facts):
             p = patch.object(module, "supabase", self.db)
             p.start(); self.addCleanup(p.stop)
         p = patch.object(sync, "utcnow", lambda: self.db.clock)
+        p.start(); self.addCleanup(p.stop)
+        p = patch.object(facts, "start_upgrade", return_value=0)  # tested in ReelFacts
         p.start(); self.addCleanup(p.stop)
         collections._organizing.clear(); collections._organized.clear()  # per-process guards
         self.prompts = []
@@ -1241,7 +1372,7 @@ if __name__ == "__main__":
         from main import app
         from routes import memory, notes, process, sync
         from routes import collections as collections_routes
-        from services import ai_keys, collections, processor
+        from services import ai_keys, collections, facts, processor
         from services.content_details import DETAILS_KEY
 
         unittest.main(verbosity=2)

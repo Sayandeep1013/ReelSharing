@@ -24,7 +24,7 @@ from services.content_details import DETAILS_KEY, media_duration
 from services.note_cover import choose_note_cover
 from services.memory import STALE_JOB_AFTER, summary_chunk_text, utcnow
 from services import (
-    ai_keys, collections, downloader, extractor, transcriber, vision, embedder, summarizer, researcher, youtube,
+    ai_keys, collections, downloader, extractor, facts, transcriber, vision, embedder, summarizer, researcher, youtube,
     page_reader,
 )
 
@@ -91,7 +91,7 @@ async def _save_frames_to_db(note_id: str, frames: list[dict]):
             "storage_path": f.get("storage_path"),
             "public_url": f.get("public_url"),
             "description": f.get("description", ""),
-            "ocr_text": "",
+            "ocr_text": f.get("ocr_text") or "",
         }
         for f in frames
     ]
@@ -112,7 +112,8 @@ async def _save_embeddings_to_db(note_id: str, transcript: list[dict], frames: l
                            "timestamp_start": seg.get("start"), "timestamp_end": seg.get("end")})
             texts.append(text)
     for f in frames:
-        desc = (f.get("description") or "").strip()
+        ocr = (f.get("ocr_text") or "").strip()
+        desc = "\n".join(p for p in ((f.get("description") or "").strip(), f"On-screen text: {ocr}" if ocr else "") if p)
         if desc:
             chunks.append({"note_id": note_id, "chunk_type": "frame_description", "chunk_text": desc,
                            "timestamp_start": f.get("timestamp_seconds"), "timestamp_end": None})
@@ -471,6 +472,9 @@ async def _run(note_id: str, url: str | None, local_video_path: str | None, keys
         )
         await save_summary_embedding(note_id, final)
         await _file_in_collections(note_id, keys.user_id, structured.get("collections"))
+
+        # ── 6. Facts and topics — the save is already done, so this can't fail it ──
+        await facts.extract_quietly(keys.user_id, note_id)
 
         logger.info("[%s] ✓✓ PIPELINE COMPLETE in %.1fs (evidence=%s)",
                     note_id[:8], time.monotonic() - pipeline_start, evidence)

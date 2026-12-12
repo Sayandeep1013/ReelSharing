@@ -317,6 +317,31 @@ test("facts about the user: kept, replaced, expired, forgotten", async () => {
   assert.deepEqual(await store.memories(), [], "past its date");
 });
 
+test("something the user says about themselves is kept even when the answering model skips it", async () => {
+  const store = new Store(db, me);
+  const t = await ask("im learning chess btw. what can i pick up from the queen sacrifice reel", (s, n) => {
+    if (n === 0) return { text: `It ends with a sacrifice [${refFor(s, "Insane queen")}].` };
+    assert.equal(s.body.model, "openai/gpt-oss-20b");
+    assert.deepEqual(s.body.tools.map((x: Any) => x.function.name), ["remember"]);
+    assert.ok(!JSON.stringify(s.body.messages).includes("Insane queen"), "nothing from the saves");
+    return { calls: [["remember", { fact: "Learning chess" }]] };
+  });
+  assert.deepEqual(t.done.data.actions.map((a: Any) => a.label), ["Remembered: Learning chess"]);
+  assert.equal(t.done.data.model, "Groq · GPT-OSS 120B");
+  assert.match(t.done.text, /^It ends with a sacrifice \[1\]\.\n\nSome of this may be the AI's own/);
+  for (const m of await store.memories()) await store.deleteMemory(m.id);
+
+  // The side job failing, or finding nothing, changes nothing.
+  const none = await ask("i want the chess one", (s, n) => n === 0 ? { text: `Here [${refFor(s, "Insane queen")}].` } : { status: 500, body: {} });
+  assert.equal(none.done.text, "Here [1].");
+  assert.deepEqual(none.done.data.actions, []);
+});
+
+test("an answer that labels its own part gets no extra note", async () => {
+  const t = await ask("how does the queen sacrifice work", (s) => ({ text: `A queen is given up [${refFor(s, "Insane queen")}].\n\nNot in the reel:\nIt opens the king.` }));
+  assert.ok(t.done.text.endsWith("It opens the king."));
+});
+
 test("Hindi questions find Hindi saves", async () => {
   const t = await ask("पनीर वाली रेसिपी में क्या करना है", (s, n) => {
     if (n === 0) return { calls: [["read_save", { save: refFor(s, "पनीर") }]] };

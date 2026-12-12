@@ -57,6 +57,7 @@ public final class SyncJob extends JobService {
 
     /** Every few hours, surviving reboots. Safe to call on every app open. */
     static void keepFresh(Context context) {
+        Reminders.arm(context);   // a reboot, an update or a force-stop cancels alarms too
         JobScheduler jobs = context.getSystemService(JobScheduler.class);
         if (jobs == null) return;
         // A force-stop cancels every job; changes still waiting go up as soon as there's a network.
@@ -105,6 +106,7 @@ public final class SyncJob extends JobService {
                 if (!client.hasSession()) return;
                 Vault vault = Vault.get(app);
                 vault.sync(client, false);
+                if (id == PERIODIC) Chat.prepare(app);
                 if (id == FOLLOW) {
                     long since = app.getSharedPreferences("sync", MODE_PRIVATE).getLong(FOLLOW_SINCE, 0);
                     followAgain = anyProcessing(vault.notes()) && System.currentTimeMillis() - since < FOLLOW_FOR_MS;

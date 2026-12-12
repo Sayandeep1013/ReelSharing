@@ -68,6 +68,18 @@ final class Labels {
         return thumb.startsWith("https://") ? thumb : null;
     }
 
+    /** What a save is about, as the server sorted it ("Web design"). */
+    static java.util.List<String> topics(JSONObject note) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        JSONArray links = note.optJSONArray("note_topics");
+        for (int i = 0; links != null && i < links.length(); i++) {
+            JSONObject link = links.optJSONObject(i);
+            JSONObject topic = link == null ? null : link.optJSONObject("topics");
+            if (topic != null && !topic.optString("name").isEmpty()) out.add(topic.optString("name"));
+        }
+        return out;
+    }
+
     static int openActions(JSONObject note) {
         JSONArray actions = note.optJSONArray("next_actions");
         int open = 0;

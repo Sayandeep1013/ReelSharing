@@ -57,7 +57,11 @@ public final class NoteActivity extends Activity {
 
     static void open(Context context, String noteId) {
         if (noteId == null || noteId.isEmpty()) return;
-        context.startActivity(new Intent(context, NoteActivity.class).putExtra(EXTRA_ID, noteId));
+        context.startActivity(intent(context, noteId));
+    }
+
+    static Intent intent(Context context, String noteId) {
+        return new Intent(context, NoteActivity.class).putExtra(EXTRA_ID, noteId);
     }
 
     @Override protected void onCreate(Bundle state) {
@@ -376,7 +380,9 @@ public final class NoteActivity extends Activity {
             screen.add(body, 20);
         }
 
+        screen.add(Sheet.button(this, "Ask about this", false, v -> ChatActivity.about(this, noteId)), 20);
         addTodos();
+        screen.add(ReminderViews.line(this, noteId, note, this::reloadLocal), 12);
         DetailBlocks.add(this, screen, note);
 
         JSONArray points = note.optJSONArray("key_points");

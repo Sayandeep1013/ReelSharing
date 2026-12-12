@@ -521,6 +521,7 @@ public final class MainActivity extends Activity {
             }), 12);
         }
 
+        if (notes.length() > 0) screen.add(ChatViews.askBar(this), 22);
         addDue(recap.optJSONArray("due_reminders"));
         addTodos(recap.optJSONArray("open_actions"));
         screen.add(searchBox(), 30);
@@ -577,12 +578,16 @@ public final class MainActivity extends Activity {
 
     private void showMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(0, 5, 0, "What I know about you");
+        menu.getMenu().add(0, 6, 0, "Chat settings");
         menu.getMenu().add(0, 4, 0, "AI keys");
         menu.getMenu().add(0, 1, 1, "Open on the web");
         menu.getMenu().add(0, 2, 2, UpdateNotice.available(this) ? "Update available" : "Check for updates");
         menu.getMenu().add(0, 3, 3, "Sign out");
         menu.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == 4) KeysActivity.open(this);
+            else if (item.getItemId() == 5) startActivity(new Intent(this, MemoryActivity.class));
+            else if (item.getItemId() == 6) startActivity(new Intent(this, ChatSettingsActivity.class));
             else if (item.getItemId() == 1) Tabs.open(this, ReelClient.WEB + "/dashboard");
             else if (item.getItemId() == 2) openUpdates();
             else signOut();

@@ -189,12 +189,22 @@ final class Vault {
 
     /** Returns false when the save already has its maximum of open to-dos. */
     boolean addAction(String noteId, String text) {
+        return addAction(noteId, UUID.randomUUID().toString(), text);
+    }
+
+    /** The same with a known id (the chat names its to-dos itself). Adding it twice changes nothing. */
+    boolean addAction(String noteId, String actionId, String text) {
         JSONObject note = note(noteId);
         if (note != null && openActions(note) >= MAX_ACTIONS && !hasDone(note)) return false;
         String clean = text.trim().replaceAll("\\s+", " ");
         if (clean.length() > 140) clean = clean.substring(0, 140);
-        change("action_add", noteId, put(put(new JSONObject(), "action_id", UUID.randomUUID().toString()), "text", clean));
+        change("action_add", noteId, put(put(new JSONObject(), "action_id", actionId), "text", clean));
         return true;
+    }
+
+    /** {@code at}: epoch ms, or -1 to take the reminder away. */
+    void setReminder(String noteId, long at) {
+        change("remind", noteId, put(new JSONObject(), "remind_at", at < 0 ? JSONObject.NULL : Times.iso(at)));
     }
 
     void deleteAction(String noteId, String actionId) {
@@ -203,6 +213,44 @@ final class Vault {
 
     void delete(String noteId) {
         change("delete", noteId, new JSONObject());
+    }
+
+    /** Saves with a reminder. Asked often, so the database picks the rows, not a read of every save. */
+    JSONArray reminders() {
+        return query("SELECT json FROM notes WHERE json LIKE '%\"remind_at\":\"%'", null);
+    }
+
+    /** Changes the server may not know yet, oldest first: sent along with a chat question. */
+    JSONArray pendingOps(int limit) {
+        JSONArray out = new JSONArray();
+        for (String[] op : waiting(limit)) {
+            try {
+                out.put(new JSONObject().put("type", op[1]).put("note_id", op[2]).put("args", new JSONObject(op[3])));
+            } catch (JSONException ignored) {
+                // A stored op is always valid JSON; skip it if not.
+            }
+        }
+        return out;
+    }
+
+    /** Saves that share any word with {@code text}, best first: the chat's answer when no AI can be reached. */
+    JSONArray searchAny(String text, int limit) {
+        List<String> words = ChatText.words(text);
+        List<JSONObject> found = new ArrayList<>();
+        if (words.isEmpty()) return new JSONArray();
+        try (Cursor c = helper.getReadableDatabase().rawQuery("SELECT search, json FROM notes ORDER BY created_at DESC", null)) {
+            while (c.moveToNext()) {
+                int score = ChatText.score(c.getString(0), words);
+                if (score == 0) continue;
+                try {
+                    found.add(new JSONObject(c.getString(1)).put("_score", score));
+                } catch (JSONException ignored) { }
+            }
+        }
+        java.util.Collections.sort(found, (a, b) -> b.optInt("_score") - a.optInt("_score"));
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < found.size() && i < limit; i++) out.put(found.get(i));
+        return out;
     }
 
     void retry(String noteId) {
@@ -486,6 +534,10 @@ final class Vault {
         }
         VERSION.incrementAndGet();
         SyncJob.schedule(context);
+        // Done, archived, deleted and "remind me" all change which reminder is next.
+        if ("remind".equals(type) || "state".equals(type) || "delete".equals(type) || "action_done".equals(type)) {
+            Reminders.arm(context);
+        }
     }
 
     /**
@@ -504,6 +556,8 @@ final class Vault {
                     return note;
                 case "state":
                     return note.put("user_state", args.optString("user_state"));
+                case "remind":
+                    return note.put("remind_at", args.isNull("remind_at") ? JSONObject.NULL : args.optString("remind_at"));
                 case "action_done": {
                     JSONArray actions = note.optJSONArray("next_actions");
                     JSONObject target = find(actions, args.optString("action_id"));
@@ -572,6 +626,7 @@ final class Vault {
             push(client);
             pull(client, visit);
         }
+        Reminders.arm(context);   // a reminder may have been set, moved or cleared elsewhere
     }
 
     /** Upload only (SyncJob when there is nothing to show yet). */
@@ -756,6 +811,7 @@ final class Vault {
             JSONObject tag = tags.optJSONObject(i);
             if (tag != null) words.append(tag.optString("tag")).append(' ');
         }
+        for (String topic : Labels.topics(note)) words.append(topic).append(' ');
         JSONArray actions = note.optJSONArray("next_actions");
         for (int i = 0; actions != null && i < actions.length(); i++) {
             JSONObject action = actions.optJSONObject(i);
@@ -783,12 +839,15 @@ final class Vault {
                 db.delete("notes", null, null);
                 db.delete("outbox", null, null);
                 db.delete("meta", null, null);
+                db.delete("chat", null, null);
                 db.setTransactionSuccessful();
             } finally {
                 db.endTransaction();
             }
         }
         VERSION.incrementAndGet();
+        Chat.rememberSettings(context, null);
+        Reminders.clear(context);
     }
 
     // ── Small helpers ─────────────────────────────────────────────────────

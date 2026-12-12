@@ -33,6 +33,21 @@
             android:theme="@style/Theme.ReelSharing.App"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize" />
+        <!-- Ask your saves (docs/ai-chat.md). -->
+        <activity android:name=".ChatActivity" android:exported="false"
+            android:theme="@style/Theme.ReelSharing.App"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".ChatsActivity" android:exported="false"
+            android:theme="@style/Theme.ReelSharing.App"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".ChatSettingsActivity" android:exported="false"
+            android:theme="@style/Theme.ReelSharing.App"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".MemoryActivity" android:exported="false"
+            android:theme="@style/Theme.ReelSharing.App"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize" />
         <!-- The quick share popup (Instagram/YouTube → Share → ReelSharing). -->
         <activity android:name=".ShareActivity" android:exported="true"
             android:theme="@style/Theme.ReelSharing.Overlay"
@@ -69,6 +84,12 @@
         <receiver android:name=".UpdatedReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <!-- "Remind me": its own alarm, set again after a restart. -->
+        <receiver android:name=".Reminders" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
         <service android:name=".SaveJob" android:exported="false"

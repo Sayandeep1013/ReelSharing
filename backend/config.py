@@ -43,9 +43,10 @@ class Settings(BaseSettings):
     # Groq model names
     groq_llm_model: str = "openai/gpt-oss-120b"
     groq_vision_model: str = "qwen/qwen3.8-27b"
+    groq_facts_model: str = "openai/gpt-oss-20b"  # its own rate limit, so it never competes with summaries
     groq_whisper_model: str = "whisper-large-v3-turbo"
 
-    @field_validator("groq_llm_model", "groq_vision_model")
+    @field_validator("groq_llm_model", "groq_vision_model", "groq_facts_model")
     @classmethod
     def _replace_retired(cls, value: str) -> str:
         return RETIRED_GROQ_MODELS.get(value.strip(), value.strip())

@@ -20,6 +20,7 @@ from database import supabase
 from routes import collections, notes
 from routes.memory import _load_memory
 from services import collections as collection_store
+from services import facts
 from services.memory import advance_visit, parse_ts, utcnow
 from services.processor import sweep_stale_jobs
 
@@ -120,6 +121,7 @@ def changes(background_tasks: BackgroundTasks, authorization: str = Header(...),
 
     if visit:
         collection_store.start_backfill(user_id, background_tasks)  # file saves that have no collection yet
+        facts.start_upgrade(user_id, background_tasks)              # read older saves for facts, a few a day
     # The whole list on every page: it is small, and the phone simply replaces its copy.
     return {"notes": rows, "deleted": deleted, "cursor": next_cursor, "more": more,
             "memory": _visit_memory(user_id, started, visit),

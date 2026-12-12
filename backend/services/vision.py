@@ -4,19 +4,35 @@ Analyze video frames with a Groq vision model, on the job's vision key (services
 import base64
 import asyncio
 import logging
+import re
 from config import settings
 from services import ai_keys
 
 logger = logging.getLogger(__name__)
 
 _FRAME_PROMPT = (
-    "You are analyzing a frame from a video. Describe everything visible in specific detail. "
+    "You are analyzing a frame from a video. Answer in exactly two parts.\n"
+    "TEXT: every word and number written on screen, copied exactly, including names on labels, scoreboards and "
+    "overlays, separated by ' | '. Write NONE if there is no text.\n"
+    "SCENE: describe everything visible in specific detail. "
     "Cover all that apply: the setting and location; people, their actions, expressions, and body language; "
-    "any text, captions, titles, or subtitles on screen; diagrams, charts, graphs, or data visualizations; "
+    "diagrams, charts, graphs, or data visualizations; "
     "code, formulas, or technical content; ingredients, products, or objects shown; "
     "steps, techniques, or demonstrations being performed; and the overall mood or atmosphere. "
-    "Be concrete — name what you actually see. Keep your response under 150 words."
+    "Be concrete — name what you actually see. Keep the SCENE part under 130 words."
 )
+_PARTS = re.compile(r"^\W*TEXT\W*:\W*?(.*?)^\W*SCENE\W*:(.*)", re.S | re.M | re.I)
+
+
+def split_reply(reply: str) -> tuple[str, str]:
+    """(on-screen text, description). A reply without the two parts is all description."""
+    match = _PARTS.search(reply)
+    if not match:
+        return "", reply.strip()
+    text, scene = (part.strip().strip("*").strip() for part in match.groups())
+    if re.fullmatch(r"\W*none\W*", text, re.I):
+        text = ""
+    return text[:1500], scene
 
 
 def _encode_image(image_path: str) -> str:
@@ -42,12 +58,13 @@ async def analyze_frame(frame_info: dict) -> dict:
                     {"type": "text", "text": _FRAME_PROMPT},
                 ],
             }],
-            max_tokens=200,
+            max_tokens=450,
             temperature=0.2,
         )
-        description = response.choices[0].message.content.strip()
-        logger.info("Vision: frame %d → %d chars of description", idx, len(description))
-        return {**frame_info, "description": description}
+        ocr_text, description = split_reply(response.choices[0].message.content or "")
+        logger.info("Vision: frame %d → %d chars of description, %d of on-screen text",
+                    idx, len(description), len(ocr_text))
+        return {**frame_info, "description": description, "ocr_text": ocr_text}
 
     except Exception as e:
         ai_keys.raise_if_rejected(e, ai_keys.vision_provider())
@@ -55,7 +72,7 @@ async def analyze_frame(frame_info: dict) -> dict:
             "Vision API FAILED for frame %d at t=%.1fs (model=%s): %s",
             idx, ts, settings.groq_vision_model, e,
         )
-        return {**frame_info, "description": ""}
+        return {**frame_info, "description": "", "ocr_text": ""}
 
 
 async def analyze_frames(frames: list[dict]) -> list[dict]:

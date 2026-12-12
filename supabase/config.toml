@@ -1,0 +1,5 @@
+project_id = "rakdgyqkptufazzuefwc"
+
+# The gateway checks the login before the function runs; the function then asks who it is.
+[functions.chat]
+verify_jwt = true

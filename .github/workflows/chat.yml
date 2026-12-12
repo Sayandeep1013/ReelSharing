@@ -1,0 +1,67 @@
+name: Chat function
+
+on:
+  pull_request:
+    paths:
+      - 'supabase/**'
+      - '.github/workflows/chat.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/functions/**'
+      - 'supabase/config.toml'
+      - '.github/workflows/chat.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Types
+        run: |
+          deno check --config supabase/functions/chat/deno.json supabase/functions/chat/index.ts
+          deno check --config supabase/functions/tests/deno.json supabase/functions/tests/*.ts
+      - name: Switching, limits and text
+        run: deno test --config supabase/functions/tests/deno.json --allow-env supabase/functions/tests/router_test.ts supabase/functions/tests/text_test.ts
+      - name: Start a local Supabase from schema.sql
+        run: |
+          # schema.sql already holds every migration, and the files alone don't build a new database.
+          rm supabase/migrations/*.sql
+          cp supabase/schema.sql supabase/migrations/20260101000000_schema.sql
+          supabase start -x studio,imgproxy,logflare,vector,mailpit,realtime,postgres-meta,supavisor
+          supabase status -o env > /tmp/supabase.env
+      - name: The whole chat on a real database
+        run: |
+          set -a; . /tmp/supabase.env; set +a
+          export SUPABASE_URL="$API_URL" SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY"
+          deno test --config supabase/functions/tests/deno.json --allow-env --allow-net supabase/functions/tests/chat_test.ts
+      - name: The function as Supabase runs it
+        run: |
+          set -a; . /tmp/supabase.env; set +a
+          bash supabase/functions/tests/served.sh
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency: chat-deploy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - run: supabase functions deploy chat --use-api --project-ref rakdgyqkptufazzuefwc
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}

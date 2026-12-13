@@ -42,6 +42,7 @@ final class Nav {
             cell.setSelected(on);
             final String target = tab[0];
             cell.setOnClickListener(v -> go(activity, target));
+            Motion.press(cell, 0.9f);
             bar.addView(cell, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         }
         View rule = new View(activity);

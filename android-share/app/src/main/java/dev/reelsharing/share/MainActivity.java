@@ -534,6 +534,7 @@ public final class MainActivity extends Activity {
         selected = null;
         screen.scroll.scrollTo(0, 0);
         render();
+        Motion.enter(screen.column);
     }
 
     private String startTab(String asked) {

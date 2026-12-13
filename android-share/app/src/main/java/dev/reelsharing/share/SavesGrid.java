@@ -205,6 +205,7 @@ final class SavesGrid {
         String said = Labels.title(note) + ("new".equals(state) ? ". Never opened" : done ? ". Done" : "");
         frame.setContentDescription(picked == null ? said : said + (picked.contains(id) ? ". Picked" : ". Not picked"));
         frame.setForeground(Sheet.ripple(activity, corner));
+        Motion.press(frame, 0.96f);
         frame.setOnClickListener(v -> {
             if (host.selected() != null) {
                 if (!host.selected().remove(id)) host.selected().add(id);

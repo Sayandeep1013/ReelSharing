@@ -30,7 +30,7 @@ final class Rows {
             row.addView(n);
         }
         row.setOnClickListener(click);
-        return row;
+        return Motion.pressRow(row);
     }
 
     /** With "value ›" at the end: something that opens a page. */
@@ -44,7 +44,7 @@ final class Rows {
         row.addView(Icons.view(activity, "chevron-right", Sheet.MUTED, 18),
                 new LinearLayout.LayoutParams(Sheet.px(activity, 18), Sheet.px(activity, 18)));
         row.setOnClickListener(click);
-        return row;
+        return Motion.pressRow(row);
     }
 
     static LinearLayout toggle(Activity activity, String icon, String title, String sub, boolean on, Flip flip) {

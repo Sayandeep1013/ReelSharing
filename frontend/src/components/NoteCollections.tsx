@@ -149,29 +149,24 @@ export default function NoteCollections({ token, note, onChange }: Props) {
   }
 
   return (
-    <div className="flex items-center gap-2 flex-wrap">
-      <span className="text-[10px] font-black uppercase tracking-widest text-[#8A8580]">Collections:</span>
+    <div className="flex items-center gap-2 flex-wrap text-sm">
+      <span className="text-dim">Collections</span>
       {collections === null && ids.length > 0 && (loadFailed ? (
-        <button type="button" onClick={() => load()}
-          className="inline-flex items-center gap-1 text-xs text-[#8A8580] hover:text-[#1C1C1C]">
-          <RefreshCw className="h-3 w-3" aria-hidden="true" /> Couldn’t load them. Retry
+        <button type="button" onClick={() => load()} className="quiet">
+          <RefreshCw className="size-3.5" aria-hidden="true" /> Couldn’t load them. Try again
         </button>
       ) : (
-        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#8A8580]" aria-label="Loading collections" />
+        <Loader2 className="size-4 spin text-dim" aria-label="Loading collections" />
       ))}
-      {collections !== null && current.length === 0 && !adding && (
-        <span className="text-xs text-[#8A8580]">None yet</span>
-      )}
+      {collections !== null && current.length === 0 && !adding && <span className="text-dim">· none yet</span>}
       {current.length > 0 && (
         <ul className="flex flex-wrap gap-2" aria-label="This save's collections">
           {current.map((c) => (
-            <li key={c.id}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 border-2 border-[#1C1C1C] bg-[#F0EDE6] text-[11px] font-black uppercase tracking-wider text-[#1C1C1C]">
+            <li key={c.id} className="chip">
               {collectionLabel(c)}
               <button type="button" onClick={() => remove(c)} disabled={busy !== null}
-                aria-label={`Remove from ${c.name}`} title="Remove from this collection"
-                className="opacity-40 hover:opacity-100 transition disabled:opacity-20">
-                {busy === c.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3" />}
+                aria-label={`Take it out of ${c.name}`} title="Take it out of this collection" className="quiet disabled:opacity-30">
+                {busy === c.id ? <Loader2 className="size-3.5 spin" aria-hidden="true" /> : <X className="size-3.5" aria-hidden="true" />}
               </button>
             </li>
           ))}
@@ -190,27 +185,25 @@ export default function NoteCollections({ token, note, onChange }: Props) {
             maxLength={40}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); closeAdd(); } }}
-            placeholder="Pick or type a new name"
+            placeholder="Pick one or type a new name"
             readOnly={busy === "add"} aria-busy={busy === "add"}
-            className="w-52 px-2 py-1 border-2 border-[#1C1C1C] bg-[#F0EDE6] text-[#1C1C1C] text-xs placeholder-[#8A8580] focus:outline-none focus:border-[#E85234]"
+            className="field h-9 w-56 text-sm"
           />
           <datalist id={listId}>
             {options.map((c) => <option key={c.id} value={c.name}>{collectionLabel(c)}</option>)}
           </datalist>
-          <button type="submit" disabled={busy === "add" || !draft.trim()}
-            className="flex items-center gap-1 px-2.5 py-1 bg-[#1C1C1C] text-[#F0EDE6] text-[11px] font-black uppercase tracking-wider border-2 border-[#1C1C1C] hover:bg-[#E85234] hover:border-[#E85234] transition-colors disabled:opacity-40">
-            {busy === "add" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Plus className="h-3 w-3" />}
+          <button type="submit" disabled={busy === "add" || !draft.trim()} className="soft h-9 px-3">
+            {busy === "add" ? <Loader2 className="size-4 spin" aria-hidden="true" /> : <Plus className="size-4" aria-hidden="true" />}
             Add
           </button>
-          <button type="button" onClick={closeAdd} aria-label="Cancel"
-            className="p-1 text-[#6B6560] hover:text-[#1C1C1C]">
-            <X className="h-3.5 w-3.5" />
+          <button type="button" onClick={closeAdd} aria-label="Cancel" className="quiet p-2">
+            <X className="size-4" aria-hidden="true" />
           </button>
         </form>
       ) : (
         <button type="button" ref={addButton} onClick={() => setAdding(true)} disabled={!token}
-          className="inline-flex items-center gap-1 px-2.5 py-1 border-2 border-dashed border-[#1C1C1C] text-[11px] font-black uppercase tracking-wider text-[#6B6560] hover:text-[#1C1C1C] hover:border-solid transition disabled:opacity-40">
-          <Plus className="h-3 w-3" /> Add to collection
+          className="inline-flex items-center gap-1 px-3 py-1 rounded-full border border-dashed border-line text-dim hover:text-ink hover:border-solid disabled:opacity-40">
+          <Plus className="size-3.5" aria-hidden="true" /> Add to a collection
         </button>
       )}
     </div>

@@ -1,5 +1,5 @@
 import type {
-  AiAccount, Collection, CollectionCommandResult, NextAction, ProcessResponse, Recap, RelatedNote, UserState,
+  AiAccount, Collection, CollectionCommandResult, NextAction, Note, ProcessResponse, Recap, RelatedNote, UserState,
 } from "@/types";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -275,4 +275,25 @@ export async function runCollectionCommand(token: string, text: string): Promise
 /** Starts the background pass that files saves without a collection. */
 export async function organizeCollections(token: string): Promise<{ queued: number }> {
   return authFetch("/collections/organize", token, { method: "POST" });
+}
+
+// ── The change queue the phone uses (docs/local-first-sync.md) ──────────────────
+export interface SyncOp {
+  id: string;
+  type: string;
+  note_id: string;
+  args: Record<string, unknown>;
+  at: string;
+}
+
+export interface SyncOpResult {
+  id: string;
+  outcome: "applied" | "duplicate" | "gone" | "rejected";
+  detail?: string;
+  collection_id?: string;
+}
+
+/** Applies changes by id: sending the same op id twice changes nothing the second time. */
+export async function syncOps(token: string, ops: SyncOp[]): Promise<{ results: SyncOpResult[]; notes: Note[] }> {
+  return authFetch("/sync/ops", token, { method: "POST", body: JSON.stringify({ ops }) });
 }

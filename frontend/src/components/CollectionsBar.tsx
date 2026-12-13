@@ -29,20 +29,21 @@ interface Props {
   /** The user has finished saves (so "Organize my vault" has something to do). */
   hasSaves: boolean;
   aiMode: AiMode | null;
+  /** The filter chips (Saves). The Collections page shows fans instead. */
+  showChips?: boolean;
 }
 
 /** What to tell the user about their AI key, for something that "runs on your own AI key". */
 function keyNotice(problem: AiKeyProblem, what: string) {
-  if (problem === "ai_key_rejected") return "Your Groq key was rejected. Update it in Settings.";
-  if (problem === "ai_key_limited") return "Your Groq key hit its limit. Try again later, or update it in Settings.";
-  return `${what} runs on your own AI key. Add your free Groq key in Settings.`;
+  if (problem === "ai_key_rejected") return "Your Groq key was rejected. Update it in AI keys.";
+  if (problem === "ai_key_limited") return "Your Groq key hit its limit. Try again later, or update it in AI keys.";
+  return `${what} runs on your own AI key. Add your free Groq key in AI keys.`;
 }
 
 function KeyNotice({ children }: { children: React.ReactNode }) {
   return (
-    <Link href="/settings"
-      className="flex items-center gap-2 px-4 py-2.5 border-2 border-[#1C1C1C] bg-[#FFF6CC] text-xs font-bold text-[#1C1C1C] hover:shadow-[3px_3px_0px_#1C1C1C] transition-all">
-      <KeyRound className="h-4 w-4 shrink-0 text-[#E85234]" />
+    <Link href="/settings/ai-keys" className="note-line hover:text-link">
+      <KeyRound className="size-[18px]" aria-hidden="true" />
       {children}
     </Link>
   );
@@ -50,7 +51,7 @@ function KeyNotice({ children }: { children: React.ReactNode }) {
 
 export default function CollectionsBar({
   token, collections, loaded, selectedId, onSelect, onCollectionsChange, reloadCollections, reloadNotes,
-  hasSaves, aiMode,
+  hasSaves, aiMode, showChips = true,
 }: Props) {
   const [editing, setEditing] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -218,32 +219,29 @@ export default function CollectionsBar({
     }
   }
 
-  const chipBase = "inline-flex items-center gap-1.5 px-2.5 py-1 border-2 border-[#1C1C1C] text-[11px] font-black uppercase tracking-wider transition-colors";
   const showOrganize = loaded && collections.length === 0 && hasSaves;
+  const editButton = collections.length > 0 && (
+    <button type="button" ref={toggleRef} onClick={() => { setEditing((v) => !v); setRenamingId(null); }}
+      aria-pressed={editing} className="quiet text-sm">
+      {editing ? <><Check className="size-4" aria-hidden="true" /> Done editing</> : <><Pencil className="size-4" aria-hidden="true" /> Rename or delete</>}
+    </button>
+  );
 
   return (
-    <section aria-labelledby="collections-heading" className="border-2 border-[#1C1C1C] bg-[#E8E4DC] p-4 space-y-3">
-      <div className="flex items-center justify-between gap-3">
-        <h2 id="collections-heading" className="font-black text-[11px] uppercase tracking-widest text-[#1C1C1C]">
-          Collections
+    <section aria-labelledby="collections-heading" className="space-y-3">
+      <div className={`flex items-center justify-between gap-3${showChips && !editButton ? " hidden" : ""}`}>
+        <h2 id="collections-heading" className={showChips ? "sr-only" : "text-[28px]"}>
+          {showChips ? "Collections" : "Tidy your collections"}
         </h2>
-        {collections.length > 0 && (
-          <button type="button" ref={toggleRef} onClick={() => { setEditing((v) => !v); setRenamingId(null); }}
-            aria-pressed={editing}
-            className="flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-[#6B6560] hover:text-[#1C1C1C] transition-colors">
-            {editing ? <><Check className="h-3 w-3" /> Done</> : <><Pencil className="h-3 w-3" /> Edit</>}
-          </button>
-        )}
+        {editButton}
       </div>
 
       {!loaded ? (
         <div className="flex gap-2" aria-hidden="true">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <div key={i} className="h-7 w-24 border-2 border-[#1C1C1C]/20 bg-[#F0EDE6]/60 animate-pulse" />
-          ))}
+          {Array.from({ length: 4 }).map((_, i) => <div key={i} className="pulse h-8 w-24 rounded-full" />)}
         </div>
       ) : collections.length > 0 && (editing ? (
-        <ul ref={listRef} className="flex flex-wrap gap-2" aria-label="Edit collections">
+        <ul ref={listRef} className="flex flex-wrap gap-2" aria-label="Rename or delete collections">
           {collections.map((c) => (
             <li key={c.id}>
               {renamingId === c.id ? (
@@ -256,107 +254,97 @@ export default function CollectionsBar({
                     onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); cancelRename(c); } }}
                     aria-label={`New name for ${c.name}`}
                     readOnly={busyId === c.id} aria-busy={busyId === c.id}
-                    className="w-40 px-2 py-1 border-2 border-[#1C1C1C] bg-[#F0EDE6] text-[#1C1C1C] text-xs focus:outline-none focus:border-[#E85234]"
+                    className="field h-9 w-44 text-sm"
                   />
-                  <button type="submit" disabled={busyId === c.id || !renameDraft.trim()} aria-label="Save name"
-                    className="p-1.5 border-2 border-[#1C1C1C] bg-[#1C1C1C] text-[#F0EDE6] disabled:opacity-50">
-                    {busyId === c.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+                  <button type="submit" disabled={busyId === c.id || !renameDraft.trim()} className="soft h-9 px-3">
+                    {busyId === c.id ? <Loader2 className="size-4 spin" aria-hidden="true" /> : <Check className="size-4" aria-hidden="true" />}
+                    Save
                   </button>
-                  <button type="button" onClick={() => cancelRename(c)} aria-label="Cancel renaming"
-                    className="p-1.5 border-2 border-[#1C1C1C] text-[#6B6560] hover:text-[#1C1C1C]">
-                    <X className="h-3 w-3" />
+                  <button type="button" onClick={() => cancelRename(c)} aria-label="Cancel renaming" className="quiet p-2">
+                    <X className="size-4" aria-hidden="true" />
                   </button>
                 </form>
               ) : (
-                <span className={`${chipBase} bg-[#F0EDE6] text-[#1C1C1C]`}>
+                <span className="chip py-1.5">
                   {collectionLabel(c)}
                   <button type="button" onClick={() => startRename(c)} disabled={busyId !== null}
                     data-rename-id={c.id} aria-label={`Rename ${c.name}`} title="Rename"
-                    className="ml-1 opacity-50 hover:opacity-100 disabled:opacity-30">
-                    <Pencil className="h-3 w-3" />
+                    className="quiet ml-1 disabled:opacity-30">
+                    <Pencil className="size-3.5" aria-hidden="true" />
                   </button>
                   <button type="button" onClick={() => remove(c)} disabled={busyId !== null}
-                    aria-label={`Delete ${c.name}`} title="Delete (saves stay)"
-                    className="opacity-50 hover:opacity-100 hover:text-red-700 disabled:opacity-30">
-                    {busyId === c.id ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
+                    aria-label={`Delete ${c.name}`} title="Delete (the saves stay)"
+                    className="quiet hover:!text-danger disabled:opacity-30">
+                    {busyId === c.id ? <Loader2 className="size-3.5 spin" aria-hidden="true" /> : <Trash2 className="size-3.5" aria-hidden="true" />}
                   </button>
                 </span>
               )}
             </li>
           ))}
         </ul>
-      ) : (
-        <div role="group" aria-label="Filter saves by collection" className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => onSelect("")} aria-pressed={selectedId === ""}
-            className={`${chipBase} ${selectedId === ""
-              ? "bg-[#1C1C1C] text-[#F0EDE6]" : "bg-[#F0EDE6] text-[#1C1C1C] hover:bg-[#E0DCD4]"}`}>
-            All
-          </button>
-          {collections.map((c) => {
-            const active = selectedId === c.id;
-            return (
-              <button key={c.id} type="button" onClick={() => onSelect(active ? "" : c.id)} aria-pressed={active}
-                title={c.description ?? undefined}
-                className={`${chipBase} ${active
-                  ? "bg-[#1C1C1C] text-[#F0EDE6]" : "bg-[#F0EDE6] text-[#1C1C1C] hover:bg-[#E0DCD4]"}`}>
-                <span>{collectionLabel(c)}</span>
-                <span className={`text-[10px] font-bold ${active ? "text-[#F0EDE6]/70" : "text-[#8A8580]"}`}
-                  aria-hidden="true">
-                  {c.count}
-                </span>
-                <span className="sr-only">, {c.count} {c.count === 1 ? "save" : "saves"}</span>
-              </button>
-            );
-          })}
+      ) : showChips && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div role="group" aria-label="Show the saves in a collection" className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => onSelect("")} aria-pressed={selectedId === ""} className="pill">
+              All collections
+            </button>
+            {collections.map((c) => {
+              const active = selectedId === c.id;
+              return (
+                <button key={c.id} type="button" onClick={() => onSelect(active ? "" : c.id)} aria-pressed={active}
+                  title={c.description ?? undefined} className="pill">
+                  <span>{collectionLabel(c)}</span>
+                  <span className="opacity-60" aria-hidden="true">{c.count}</span>
+                  <span className="sr-only">, {c.count} {c.count === 1 ? "save" : "saves"}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       ))}
 
       {loaded && collections.length === 0 && !hasSaves && (
-        <p className="text-xs text-[#6B6560]">Collections appear here as your saves are processed.</p>
+        <p className="text-sm text-dim">Collections appear here as your saves are read.</p>
       )}
 
       {showOrganize && (
         <div className="space-y-2" aria-live="polite">
           {organized ? (
             organized.queued > 0 ? (
-              <div className="flex flex-wrap items-center gap-2 text-xs text-[#1C1C1C]">
+              <div className="flex flex-wrap items-center gap-3 text-sm">
                 <span>
-                  Organizing {organized.queued} {organized.queued === 1 ? "save" : "saves"} in the background.
-                  Collections show up here in a minute or two; you can keep using the vault.
+                  Sorting {organized.queued} {organized.queued === 1 ? "save" : "saves"} into collections in the background.
+                  They show up here in a minute or two; you can keep going.
                 </span>
-                <button type="button" onClick={() => { reloadCollections(); reloadNotes(); }}
-                  className="flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-[#E85234] border-b border-[#E85234]">
-                  <RefreshCw className="h-3 w-3" /> Refresh
+                <button type="button" onClick={() => { reloadCollections(); reloadNotes(); }} className="quiet text-link font-semibold">
+                  <RefreshCw className="size-4" aria-hidden="true" /> Check again
                 </button>
               </div>
             ) : aiMode !== null && aiMode !== "own" ? (
-              <KeyNotice>Organizing runs on your own AI key. Add your free Groq key in Settings.</KeyNotice>
+              <KeyNotice>Sorting runs on your own AI key. Add your free Groq key in AI keys.</KeyNotice>
             ) : (
-              <p className="text-xs text-[#6B6560]">
-                Nothing to organize right now. New saves are filed into collections as they’re processed.
+              <p className="text-sm text-dim">
+                Nothing to sort right now. New saves go into collections as they’re read.
               </p>
             )
           ) : organizeKeyProblem ? (
-            <KeyNotice>{keyNotice(organizeKeyProblem, "Organizing")}</KeyNotice>
+            <KeyNotice>{keyNotice(organizeKeyProblem, "Sorting")}</KeyNotice>
           ) : (
             <div className="flex flex-wrap items-center gap-3">
-              <button type="button" onClick={organize} disabled={organizing || !token}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-black uppercase tracking-wider bg-[#E85234] text-white border-2 border-[#1C1C1C] shadow-[3px_3px_0px_#1C1C1C] hover:shadow-[1px_1px_0px_#1C1C1C] hover:translate-x-[2px] hover:translate-y-[2px] transition-all disabled:opacity-60">
-                {organizing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                Organize my vault
+              <button type="button" onClick={organize} disabled={organizing || !token} className="cta">
+                {organizing ? <Loader2 className="size-4 spin" aria-hidden="true" /> : <Sparkles className="size-4" aria-hidden="true" />}
+                Sort my saves into collections
               </button>
-              <span className="text-xs text-[#6B6560]">
-                AI groups your saves into collections. It runs in the background.
-              </span>
+              <span className="text-sm text-dim">AI groups your saves. It runs in the background.</span>
             </div>
           )}
         </div>
       )}
 
       <form onSubmit={submitCommand} className="flex flex-col sm:flex-row gap-2">
-        <label htmlFor="collection-command" className="sr-only">Ask to organize your vault</label>
-        <div className="relative flex-1">
-          <Sparkles className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#E85234]" aria-hidden="true" />
+        <label htmlFor="collection-command" className="sr-only">Tell it how to change your collections</label>
+        <div className="find h-11">
+          <Sparkles className="size-[18px] text-signal flex-none" aria-hidden="true" />
           <input
             ref={commandRef}
             id="collection-command"
@@ -365,49 +353,45 @@ export default function CollectionsBar({
             onChange={(e) => setCommand(e.target.value)}
             maxLength={COMMAND_MAX}
             readOnly={commandBusy} aria-busy={commandBusy}
-            placeholder="Ask to organize your vault… e.g. ‘make a collection for my Goa trip’"
-            className="w-full pl-9 pr-3 py-2 border-2 border-[#1C1C1C] bg-[#F0EDE6] text-[#1C1C1C] text-sm placeholder-[#8A8580] focus:outline-none focus:border-[#E85234] read-only:opacity-60"
+            placeholder="Change collections in your own words, like “make one for my Goa trip”"
+            className="read-only:opacity-60"
           />
         </div>
-        <button type="submit" disabled={commandBusy || !command.trim() || !token}
-          className="flex items-center justify-center gap-1.5 px-4 py-2 bg-[#1C1C1C] text-[#F0EDE6] text-[11px] font-black uppercase tracking-widest border-2 border-[#1C1C1C] hover:bg-[#E85234] hover:border-[#E85234] transition-colors disabled:opacity-40">
-          {commandBusy ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Working…</> : "Ask"}
+        <button type="submit" disabled={commandBusy || !command.trim() || !token} className="soft h-11">
+          {commandBusy ? <><Loader2 className="size-4 spin" aria-hidden="true" /> Working…</> : "Do it"}
         </button>
       </form>
 
       <div aria-live="polite" className="space-y-2 empty:hidden">
         {commandKeyProblem && (
-          <KeyNotice>{keyNotice(commandKeyProblem, "The command box")}</KeyNotice>
+          <KeyNotice>{keyNotice(commandKeyProblem, "Changing collections in words")}</KeyNotice>
         )}
-        {commandError && (
-          <p className="p-3 border-2 border-red-600 bg-red-50 text-red-700 text-xs">{commandError}</p>
-        )}
+        {commandError && <p className="note-line bad">{commandError}</p>}
         {result && (
-          <div className="relative p-3 pr-9 border-2 border-[#1C1C1C] bg-[#F0EDE6] text-sm space-y-2">
-            <button type="button" onClick={() => setResult(null)} aria-label="Dismiss"
-              className="absolute top-2 right-2 p-1 text-[#6B6560] hover:text-[#1C1C1C]">
-              <X className="h-3.5 w-3.5" />
+          <div className="box relative p-4 pr-10 text-sm space-y-2">
+            <button type="button" onClick={() => setResult(null)} aria-label="Close" className="quiet absolute top-3 right-3">
+              <X className="size-4" aria-hidden="true" />
             </button>
-            {result.reply && <p className="text-[#1C1C1C] leading-relaxed">{result.reply}</p>}
+            {result.reply && <p className="leading-relaxed">{result.reply}</p>}
             {result.changes.length > 0 ? (
               <ul className="space-y-1">
                 {result.changes.map((change, i) => (
-                  <li key={i} className="flex gap-2 text-xs text-[#1C1C1C]">
-                    <Check className="h-3.5 w-3.5 shrink-0 text-[#E85234]" aria-hidden="true" />
+                  <li key={i} className="flex gap-2">
+                    <Check className="size-4 shrink-0 text-signal" aria-hidden="true" />
                     {describeChange(change)}
                   </li>
                 ))}
               </ul>
             ) : (
-              <p className="text-xs text-[#6B6560]">Nothing was changed.</p>
+              <p className="text-dim">Nothing was changed.</p>
             )}
             {result.skipped.length > 0 && (
               <div className="space-y-1">
-                <p className="text-[10px] font-black uppercase tracking-wider text-[#6B6560]">Skipped</p>
+                <p className="text-dim">Left out</p>
                 <ul className="space-y-1">
                   {result.skipped.map((reason, i) => (
-                    <li key={i} className="flex gap-2 text-xs text-[#6B6560]">
-                      <X className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <li key={i} className="flex gap-2 text-dim">
+                      <X className="size-4 shrink-0" aria-hidden="true" />
                       {reason}
                     </li>
                   ))}

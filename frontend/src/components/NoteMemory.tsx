@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { format, formatDistanceToNow } from "date-fns";
 import { toast } from "sonner";
-import { Archive, Bell, BellOff, Check, CheckCircle2, Plus, RotateCcw, X } from "lucide-react";
+import { Archive, Bell, BellOff, Check, CircleCheck, Plus, RotateCcw, X } from "lucide-react";
+import { Thumb } from "./NoteCover";
 import { addAction, deleteAction, fetchRelated, updateAction, updateMemory } from "@/lib/api";
 import { intentLabel, reminderPresets, STATE_LABELS } from "@/lib/memory";
 import type { Note, RelatedNote } from "@/types";
@@ -15,7 +16,6 @@ interface Props {
   onChange: (fields: Partial<Note>) => void;
 }
 
-const chip = "px-2.5 py-1.5 text-[10px] font-black uppercase tracking-wider border-2 border-[#1C1C1C] transition-colors disabled:opacity-50";
 
 export default function NoteMemory({ token, note, onChange }: Props) {
   const [draft, setDraft] = useState("");
@@ -37,7 +37,7 @@ export default function NoteMemory({ token, note, onChange }: Props) {
       done(await op());
       if (success) toast.success(success);
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Couldn't save that");
+      toast.error(err instanceof Error ? err.message : "Couldn’t save that. Try again.");
     } finally {
       setBusy(false);
     }
@@ -46,7 +46,7 @@ export default function NoteMemory({ token, note, onChange }: Props) {
   const toggle = (id: string, doneNow: boolean) => run(
     () => updateAction(token, note.id, id, { done: doneNow }),
     (r) => onChange({ next_actions: r.next_actions, user_state: r.user_state }),
-    doneNow && actions.filter((a) => !a.done).length === 1 ? "All done — this save is complete" : undefined,
+    doneNow && actions.filter((a) => !a.done).length === 1 ? "All done. This save is finished." : undefined,
   );
   const remove = (id: string) => run(() => deleteAction(token, note.id, id), (r) => onChange({ next_actions: r.next_actions }));
   const add = () => {
@@ -58,104 +58,93 @@ export default function NoteMemory({ token, note, onChange }: Props) {
     run(() => updateMemory(token, note.id, { user_state }), (r) => onChange({ user_state: r.user_state }), message);
   const remind = (remind_at: string | null) =>
     run(() => updateMemory(token, note.id, { remind_at }), (r) => onChange({ remind_at: r.remind_at }),
-      remind_at ? `Reminder set for ${format(new Date(remind_at), "EEE d MMM, h:mm a")}` : "Reminder cleared");
+      remind_at ? `I’ll remind you ${format(new Date(remind_at), "EEE d MMM, h:mm a")}` : "Reminder cleared");
 
   if (note.status !== "done") return null;
 
   return (
-    <div className="border-2 border-[#1C1C1C] bg-[#E8E4DC] shadow-[5px_5px_0px_#1C1C1C]">
-      <div className="px-5 py-3.5 border-b-2 border-[#1C1C1C] flex flex-wrap items-center gap-2 justify-between">
-        <span className="font-black text-[11px] uppercase tracking-widest">What to do with it</span>
+    <section className="box p-5 sm:p-6 mb-6" aria-labelledby="todo-heading">
+      <div className="flex flex-wrap items-center gap-2 justify-between mb-4">
+        <h2 id="todo-heading" className="text-[28px]">What to do with it</h2>
         <div className="flex flex-wrap items-center gap-2">
-          {intent && <span className="px-2 py-1 text-[10px] font-black uppercase tracking-wider bg-[#1C1C1C] text-[#F0EDE6]">{intent}</span>}
-          <span className="px-2 py-1 text-[10px] font-black uppercase tracking-wider border-2 border-[#1C1C1C]">{STATE_LABELS[state]}</span>
+          {intent && <span className="chip">{intent}</span>}
+          <span className="chip">{STATE_LABELS[state]}</span>
         </div>
       </div>
 
-      <div className="p-5 space-y-5">
-        <ul className="space-y-2">
-          {actions.map((a) => (
-            <li key={a.id} className="flex items-start gap-3 group">
-              <button type="button" onClick={() => toggle(a.id, !a.done)} disabled={busy}
-                aria-label={a.done ? "Mark not done" : "Mark done"}
-                className={`mt-0.5 h-5 w-5 shrink-0 border-2 border-[#1C1C1C] flex items-center justify-center ${a.done ? "bg-[#C6FF3D]" : "bg-white hover:bg-[#F0EDE6]"}`}>
-                {a.done && <Check className="h-3 w-3" />}
-              </button>
-              <span className={`flex-1 text-sm ${a.done ? "line-through text-[#8A8580]" : "font-bold"}`}>{a.text}</span>
-              <button type="button" onClick={() => remove(a.id)} disabled={busy} aria-label="Remove"
-                className="opacity-0 group-hover:opacity-100 text-[#8A8580] hover:text-red-600 transition">
-                <X className="h-4 w-4" />
-              </button>
-            </li>
-          ))}
-          {!actions.length && <li className="text-sm text-[#6B6560]">No to-dos yet. What do you want to do with this?</li>}
-        </ul>
-        <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); add(); }}>
-          <input value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={140}
-            placeholder="Add a to-do, e.g. Cook this on Sunday"
-            className="flex-1 min-w-0 px-3 py-2 border-2 border-[#1C1C1C] bg-[#F0EDE6] text-sm focus:outline-none focus:border-[#E85234]" />
-          <button type="submit" disabled={busy || !draft.trim()} className={`${chip} bg-[#E85234] text-white flex items-center gap-1`}>
-            <Plus className="h-3.5 w-3.5" /> Add
+      <ul className="space-y-1 mb-3">
+        {actions.map((a) => (
+          <li key={a.id} className="flex items-center gap-2 group">
+            <button type="button" className="tick" role="checkbox" aria-checked={a.done} onClick={() => toggle(a.id, !a.done)} disabled={busy}
+              aria-label={a.done ? `Mark not done: ${a.text}` : `Mark done: ${a.text}`}>
+              <i><Check className="size-3.5" strokeWidth={3} aria-hidden="true" /></i>
+            </button>
+            <span className={`flex-1 ${a.done ? "line-through text-dim" : "font-semibold"}`}>{a.text}</span>
+            <button type="button" onClick={() => remove(a.id)} disabled={busy} aria-label={`Remove: ${a.text}`}
+              className="quiet p-2 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100">
+              <X className="size-4" aria-hidden="true" />
+            </button>
+          </li>
+        ))}
+        {!actions.length && <li className="text-dim py-2">No to-dos yet. What do you want to do with this?</li>}
+      </ul>
+      <form className="flex gap-2 mb-5" onSubmit={(e) => { e.preventDefault(); add(); }}>
+        <input value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={140} aria-label="New to-do"
+          placeholder="Add a to-do, like “Cook this on Sunday”" className="field flex-1" />
+        <button type="submit" disabled={busy || !draft.trim()} className="soft">
+          <Plus className="size-4" aria-hidden="true" /> Add
+        </button>
+      </form>
+
+      <div className="flex flex-wrap items-center gap-2 mb-4">
+        {state !== "done" && (
+          <button type="button" disabled={busy} onClick={() => setState("done", "Marked done")} className="cta py-2.5">
+            <CircleCheck className="size-4" aria-hidden="true" /> Mark it done
           </button>
-        </form>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {state !== "done" && (
-            <button type="button" disabled={busy} onClick={() => setState("done", "Marked as done")}
-              className={`${chip} bg-[#C6FF3D] flex items-center gap-1`}><CheckCircle2 className="h-3.5 w-3.5" /> Done with it</button>
-          )}
-          {state !== "archived" && (
-            <button type="button" disabled={busy} onClick={() => setState("archived", "Archived")}
-              className={`${chip} bg-[#F0EDE6] flex items-center gap-1`}><Archive className="h-3.5 w-3.5" /> Archive</button>
-          )}
-          {(state === "done" || state === "archived") && (
-            <button type="button" disabled={busy} onClick={() => setState("opened", "Back in your active saves")}
-              className={`${chip} bg-[#F0EDE6] flex items-center gap-1`}><RotateCcw className="h-3.5 w-3.5" /> Make active</button>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="flex items-center gap-1 text-[10px] font-black uppercase tracking-widest text-[#6B6560]">
-            <Bell className="h-3.5 w-3.5" />
-            {note.remind_at ? `Reminder ${formatDistanceToNow(new Date(note.remind_at), { addSuffix: true })}` : "Remind me"}
-          </span>
-          {reminderPresets().map((p) => (
-            <button key={p.label} type="button" disabled={busy} onClick={() => remind(p.value)} className={`${chip} bg-[#F0EDE6]`}>
-              {p.label}
-            </button>
-          ))}
-          {note.remind_at && (
-            <button type="button" disabled={busy} onClick={() => remind(null)} aria-label="Clear reminder" className={`${chip} bg-[#F0EDE6]`}>
-              <BellOff className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
-
-        {related.length > 0 && (
-          <div className="space-y-2 pt-1">
-            <p className="text-[10px] font-black uppercase tracking-widest text-[#E85234]">You saved similar things</p>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {related.map((r) => (
-                <Link key={r.id} href={`/note/${r.id}`}
-                  className="flex items-center gap-3 p-2 border-2 border-[#1C1C1C] bg-[#F0EDE6] hover:bg-white transition-colors">
-                  <div className="h-10 w-10 shrink-0 border-2 border-[#1C1C1C] bg-[#D8D3CA] overflow-hidden">
-                    {r.thumbnail_url && (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={r.thumbnail_url} alt="" className="h-full w-full object-cover" referrerPolicy="no-referrer" />
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-black uppercase line-clamp-1">{r.title}</p>
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8580]">
-                      Saved {format(new Date(r.created_at), "d MMM")}{r.category ? ` · ${r.category}` : ""}
-                    </p>
-                  </div>
-                </Link>
-              ))}
-            </div>
-          </div>
+        )}
+        {state !== "archived" && (
+          <button type="button" disabled={busy} onClick={() => setState("archived", "Archived")} className="soft">
+            <Archive className="size-4" aria-hidden="true" /> Archive
+          </button>
+        )}
+        {(state === "done" || state === "archived") && (
+          <button type="button" disabled={busy} onClick={() => setState("opened", "Back in your active saves")} className="soft">
+            <RotateCcw className="size-4" aria-hidden="true" /> Make it active again
+          </button>
         )}
       </div>
-    </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="flex items-center gap-1.5 text-sm text-dim mr-1">
+          <Bell className="size-4" aria-hidden="true" />
+          {note.remind_at ? `Reminder ${formatDistanceToNow(new Date(note.remind_at), { addSuffix: true })}` : "Remind me"}
+        </span>
+        {reminderPresets().map((p) => (
+          <button key={p.label} type="button" disabled={busy} onClick={() => remind(p.value)} className="pill">{p.label}</button>
+        ))}
+        {note.remind_at && (
+          <button type="button" disabled={busy} onClick={() => remind(null)} className="pill">
+            <BellOff className="size-4" aria-hidden="true" />Clear
+          </button>
+        )}
+      </div>
+
+      {related.length > 0 && (
+        <div className="pt-6">
+          <h3 className="text-[22px] mb-2">You saved similar things</h3>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {related.map((r) => (
+              <Link key={r.id} href={`/note/${r.id}`} className="hit mt-0 bg-raised hover:brightness-105">
+                <Thumb note={{ id: r.id, title: r.title, thumbnail_url: r.thumbnail_url, note_frames: [] }} />
+                <span className="w">
+                  <b className="line-clamp-1">{r.title}</b>
+                  <span>Saved {format(new Date(r.created_at), "d MMM")}{r.category ? ` · ${r.category}` : ""}</span>
+                </span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
   );
 }

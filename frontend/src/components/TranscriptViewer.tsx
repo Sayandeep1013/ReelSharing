@@ -10,65 +10,42 @@ function formatTime(seconds: number) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-interface Props {
-  segments: TranscriptSegment[];
+/** The words with every match marked. Plain text only: the transcript is never read as HTML. */
+function Marked({ text, find }: { text: string; find: string }) {
+  if (!find) return <>{text}</>;
+  const lower = text.toLowerCase();
+  const needle = find.toLowerCase();
+  const parts: React.ReactNode[] = [];
+  let from = 0;
+  for (let at = lower.indexOf(needle); at >= 0; at = lower.indexOf(needle, from)) {
+    parts.push(text.slice(from, at), <mark key={at} className="bg-signal text-on-signal rounded px-0.5">{text.slice(at, at + find.length)}</mark>);
+    from = at + find.length;
+  }
+  parts.push(text.slice(from));
+  return <>{parts}</>;
 }
 
-export default function TranscriptViewer({ segments }: Props) {
+export default function TranscriptViewer({ segments }: { segments: TranscriptSegment[] }) {
   const [search, setSearch] = useState("");
+  const find = search.trim();
+  const filtered = find ? segments.filter((s) => s.text.toLowerCase().includes(find.toLowerCase())) : segments;
 
-  const filtered = search
-    ? segments.filter((s) => s.text.toLowerCase().includes(search.toLowerCase()))
-    : segments;
-
-  if (!segments.length) {
-    return (
-      <p className="text-[#8A8580] text-sm font-bold uppercase tracking-wider">
-        No transcript available for this video.
-      </p>
-    );
-  }
+  if (!segments.length) return <p className="text-sm text-dim">Nothing was said, or the words couldn’t be made out.</p>;
 
   return (
     <div className="space-y-3">
-      <div className="relative">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8A8580]" />
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search transcript..."
-          className="w-full pl-9 pr-3 py-2 border-2 border-[#1C1C1C] bg-[#F0EDE6] text-[#1C1C1C] text-sm placeholder-[#8A8580] focus:outline-none focus:border-[#E85234]"
-        />
-      </div>
-
-      <div className="max-h-96 overflow-y-auto space-y-0.5 pr-1">
+      <label className="find h-11 max-w-md">
+        <Search className="size-4 flex-none" aria-hidden="true" />
+        <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Find a word" aria-label="Find a word in what was said" />
+      </label>
+      <div className="max-h-96 overflow-y-auto pr-1">
         {filtered.map((seg, i) => (
-          <div
-            key={i}
-            className="flex gap-3 py-2 px-3 hover:bg-[#E0DCD4] transition-colors group"
-          >
-            <span className="shrink-0 text-[10px] font-black text-[#E85234] mt-0.5 w-10 tracking-wider">
-              {formatTime(seg.start)}
-            </span>
-            <p
-              className="text-sm text-[#1C1C1C] leading-relaxed"
-              dangerouslySetInnerHTML={{
-                __html: search
-                  ? seg.text.replace(
-                      new RegExp(`(${search})`, "gi"),
-                      '<mark style="background:#E85234;color:white;padding:0 2px">$1</mark>'
-                    )
-                  : seg.text,
-              }}
-            />
+          <div key={i} className="flex gap-3 py-1.5 px-2 rounded-lg hover:bg-raised">
+            <span className="shrink-0 w-11 text-[12px] font-mono text-signal mt-0.5">{formatTime(seg.start)}</span>
+            <p className="leading-relaxed"><Marked text={seg.text} find={find} /></p>
           </div>
         ))}
-        {filtered.length === 0 && (
-          <p className="text-[#8A8580] text-sm font-bold uppercase tracking-wider text-center py-6">
-            No matches for &quot;{search}&quot;
-          </p>
-        )}
+        {filtered.length === 0 && <p className="text-sm text-dim py-6 text-center">Nothing matches “{find}”.</p>}
       </div>
     </div>
   );

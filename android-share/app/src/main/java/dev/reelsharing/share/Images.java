@@ -63,6 +63,14 @@ final class Images {
         });
     }
 
+    /** Bytes the stored covers take on the phone. */
+    static long size(Context context) {
+        File[] files = new File(context.getApplicationContext().getCacheDir(), "covers").listFiles();
+        long total = 0;
+        if (files != null) for (File f : files) total += f.length();
+        return total;
+    }
+
     /** Sign-out or another account: forget every cover. */
     static void clear(Context context) {
         CACHE.evictAll();

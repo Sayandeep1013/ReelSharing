@@ -140,7 +140,7 @@ final class Recap {
         return count + " " + word + (count == 1 ? "" : "s");
     }
 
-    private static boolean isOpen(JSONObject note) {
+    static boolean isOpen(JSONObject note) {
         String state = state(note);
         return "done".equals(note.optString("status")) && !"done".equals(state) && !"archived".equals(state);
     }

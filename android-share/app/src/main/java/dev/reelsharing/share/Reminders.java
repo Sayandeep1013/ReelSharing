@@ -94,6 +94,7 @@ public final class Reminders extends BroadcastReceiver {
 
     @SuppressWarnings("deprecation")
     private static boolean notify(Context context, JSONObject note) {
+        if (!Look.notifyReminders(context)) return true;   // switched off in Settings: Home still lists it as due
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) return false;
         Notification.Builder builder;

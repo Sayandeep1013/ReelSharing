@@ -33,6 +33,12 @@ import java.util.UUID;
 public final class ChatActivity extends Activity implements Chat.Listener, ChatViews.Host {
     static final String EXTRA_CHAT = "chat_id";
     static final String EXTRA_NOTE = "note_id";
+    /** Start a new chat even if one was used a moment ago. */
+    static final String EXTRA_NEW = "new_chat";
+    /** Ask this at once (a suggestion pressed on the Ask tab). */
+    static final String EXTRA_ASK = "ask";
+    /** Put this in the message box and wait for the rest. */
+    static final String EXTRA_TYPE = "type";
     private static final long SAME_CHAT_MS = 60 * 60_000L;   // coming back within an hour goes on with the last chat
     private static final int MAX_QUESTION = 2000;
     /** What can be typed after "@", and the model it stands for. */
@@ -67,7 +73,7 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
         store = new ChatStore(this);
         chatId = state != null ? state.getString("chat") : getIntent().getStringExtra(EXTRA_CHAT);
         noteId = state != null ? state.getString("note") : getIntent().getStringExtra(EXTRA_NOTE);
-        if (chatId == null && noteId == null) {
+        if (chatId == null && noteId == null && !getIntent().getBooleanExtra(EXTRA_NEW, false)) {
             List<ChatStore.Summary> chats = store.chats();
             if (!chats.isEmpty() && System.currentTimeMillis() - chats.get(0).at < SAME_CHAT_MS) chatId = chats.get(0).id;
         }
@@ -75,6 +81,7 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
         screen = new Screen(this, header(), footer());
         if (state != null) input.setText(state.getString("typed", ""));
         render(true);
+        if (state == null) startWith(getIntent().getStringExtra(EXTRA_ASK), getIntent().getStringExtra(EXTRA_TYPE));
         fetchMessages();
         fetchSettings();
         Chat.prepare(getApplicationContext());
@@ -248,6 +255,17 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
     }
 
     // ── Asking ─────────────────────────────────────────────────────────────
+
+    private void startWith(String asked, String typed) {
+        if (asked != null && !asked.trim().isEmpty()) {
+            input.post(() -> ask(asked));   // once Chat is ready to listen
+        } else if (typed != null) {
+            input.setText(typed);
+            input.setSelection(typed.length());
+            input.requestFocus();
+            getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        }
+    }
 
     private void ask(String typed) {
         String text = typed.trim();

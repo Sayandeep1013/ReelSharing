@@ -53,6 +53,10 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize" />
         <!-- Scores, the map of topics and Reel Wrapped (docs/profile.md). -->
+        <activity android:name=".SettingsActivity" android:exported="false"
+            android:theme="@style/Theme.ReelSharing.App" />
+        <activity android:name=".TodosActivity" android:exported="false"
+            android:theme="@style/Theme.ReelSharing.App" />
         <activity android:name=".ProfileActivity" android:exported="false"
             android:theme="@style/Theme.ReelSharing.App"
             android:configChanges="orientation|screenSize|keyboardHidden" />

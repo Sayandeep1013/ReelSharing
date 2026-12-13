@@ -27,6 +27,14 @@ final class TopicMap extends View {
     private float[][] at;
     private int laidOutFor;
     private int down = -1;
+    // Dragging: a topic follows the finger, the ones joined to it are pulled along, the rest make room.
+    private float[][] home;
+    private float[][] speed;
+    private int held = -1;
+    private float downX, downY;
+    private boolean moved;
+    private boolean running;
+    private final Runnable step = this::step;
 
     TopicMap(Context context, List<Interests.Topic> all, Picked picked) {
         super(context);
@@ -61,6 +69,9 @@ final class TopicMap extends View {
         if (laidOutFor != width && width > 0) {
             for (int i = 0; i < room.length; i++) room[i] = Math.min(room[i], width / 2f);
             at = Interests.layout(room, links, width, height, dp(2));
+            home = new float[at.length][];
+            speed = new float[at.length][2];
+            for (int i = 0; i < at.length; i++) home[i] = at[i].clone();
             laidOutFor = width;
         }
         setMeasuredDimension(width, Math.round(height));
@@ -94,24 +105,97 @@ final class TopicMap extends View {
 
     @SuppressLint("ClickableViewAccessibility")   // the list next to it does the same by button
     @Override public boolean onTouchEvent(MotionEvent event) {
-        int hit = hit(event.getX(), event.getY());
+        float x = event.getX(), y = event.getY();
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                down = hit;
+                down = hit(x, y);
+                if (down < 0) return false;
+                held = down;
+                downX = x;
+                downY = y;
+                moved = false;
                 invalidate();
-                return hit >= 0;
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (held < 0) return false;
+                if (!moved && Math.hypot(x - downX, y - downY) > dp(8)) {
+                    moved = true;
+                    getParent().requestDisallowInterceptTouchEvent(true);   // the page stays still while a topic moves
+                }
+                if (moved) {
+                    at[held][0] = clamp(x, circle[held], getWidth() - circle[held]);
+                    at[held][1] = clamp(y, circle[held], getHeight() - circle[held] - dp(16));
+                    run();
+                }
+                return true;
             case MotionEvent.ACTION_UP:
-                if (hit >= 0 && hit == down) picked.on(topics.get(hit).name);
+                if (held >= 0 && !moved && hit(x, y) == held) picked.on(topics.get(held).name);
+                held = -1;
                 down = -1;
+                run();
                 invalidate();
                 return true;
             case MotionEvent.ACTION_CANCEL:
+                held = -1;
                 down = -1;
+                run();
                 invalidate();
                 return true;
             default:
                 return true;
         }
+    }
+
+    private void run() {
+        if (running || at == null) return;
+        running = true;
+        postOnAnimation(step);
+    }
+
+    /** One frame of springs: home, the links, and no overlaps. Stops once everything is still. */
+    private void step() {
+        float energy = 0;
+        int n = at.length;
+        for (int i = 0; i < n; i++) {
+            if (i == held) { speed[i][0] = speed[i][1] = 0; continue; }
+            float fx = (home[i][0] - at[i][0]) * 0.05f, fy = (home[i][1] - at[i][1]) * 0.05f;
+            for (Interests.Link link : links) {
+                int o = link.from == i ? link.to : link.to == i ? link.from : -1;
+                if (o < 0) continue;
+                fx += ((at[o][0] - home[o][0]) - (at[i][0] - home[i][0])) * 0.07f;
+                fy += ((at[o][1] - home[o][1]) - (at[i][1] - home[i][1])) * 0.07f;
+            }
+            for (int j = 0; j < n; j++) {
+                if (j == i) continue;
+                float dx = at[i][0] - at[j][0], dy = at[i][1] - at[j][1];
+                float d = Math.max(0.01f, (float) Math.hypot(dx, dy)), min = circle[i] + circle[j] + dp(6);
+                if (d < min) {
+                    fx += dx / d * (min - d) * 0.2f;
+                    fy += dy / d * (min - d) * 0.2f;
+                }
+            }
+            speed[i][0] = (speed[i][0] + fx) * 0.84f;
+            speed[i][1] = (speed[i][1] + fy) * 0.84f;
+            at[i][0] = clamp(at[i][0] + speed[i][0], circle[i], getWidth() - circle[i]);
+            at[i][1] = clamp(at[i][1] + speed[i][1], circle[i], getHeight() - circle[i] - dp(16));
+            energy += Math.abs(speed[i][0]) + Math.abs(speed[i][1]);
+        }
+        invalidate();
+        if (held >= 0 || energy > 0.05f) {
+            postOnAnimation(step);
+        } else {
+            running = false;
+        }
+    }
+
+    private static float clamp(float v, float lo, float hi) {
+        return hi < lo ? (lo + hi) / 2 : Math.max(lo, Math.min(hi, v));
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        removeCallbacks(step);
+        running = false;
+        super.onDetachedFromWindow();
     }
 
     private int hit(float x, float y) {

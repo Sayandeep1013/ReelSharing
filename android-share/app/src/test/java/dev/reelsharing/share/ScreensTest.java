@@ -81,6 +81,46 @@ public final class ScreensTest {
         draw(open(ProfileActivity.class), "profile-map");
     }
 
+    @Test public void everyTab() throws Exception {
+        MainActivity main = open(MainActivity.class);
+        Vault vault = Vault.get(context);
+        for (String[] f : new String[][]{{"notes", null}, {"recap", null}, {"collections", null}}) {
+            Field field = MainActivity.class.getDeclaredField(f[0]);
+            field.setAccessible(true);
+            field.set(main, f[0].equals("notes") ? vault.notes() : f[0].equals("recap") ? vault.recap() : vault.collections());
+        }
+        for (String tab : new String[]{Nav.HOME, Nav.SAVES, Nav.ASK}) {
+            main.show(tab);
+            settle();
+            draw(main, "tab-" + tab);
+        }
+        main.show(Nav.HOME);
+        settle();
+        assertNotNull("the pile is on Home, unopened saves first", described(main.getWindow().getDecorView(), "A type scale that always works. Never opened"));
+        assertNull("saves already done stay out of the pile", described(main.getWindow().getDecorView(), "Grid reveal in pure CSS. "));
+        MenuSheet.show(main);
+        settle();
+        android.app.Dialog menu = org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        assertTrue(menu.isShowing());
+        drawView(menu.getWindow().getDecorView(), "menu");
+    }
+
+    @Test public void youTab() throws Exception {
+        ProfileActivity you = Robolectric.buildActivity(ProfileActivity.class,
+                new Intent(context, ProfileActivity.class).putExtra(ProfileActivity.EXTRA_TAB, true)).setup().get();
+        settle();
+        draw(you, "tab-you");
+    }
+
+    @Test public void settingsAndTodos() throws Exception {
+        draw(open(SettingsActivity.class), "settings");
+        TodosActivity todos = open(TodosActivity.class);
+        draw(todos, "todos");
+        Look.setColour(context, "Green");
+        draw(open(SettingsActivity.class), "settings-green");
+        Look.clear(context);
+    }
+
     @Test public void everyWrappedCard() throws Exception {
         WrappedActivity wrapped = open(WrappedActivity.class);
         assertFalse("12 saves are enough", wrapped.isFinishing());
@@ -125,7 +165,10 @@ public final class ScreensTest {
     }
 
     private static void draw(Activity activity, String name) throws Exception {
-        View root = activity.getWindow().getDecorView();
+        drawView(activity.getWindow().getDecorView(), name);
+    }
+
+    private static void drawView(View root, String name) throws Exception {
         assertTrue("laid out", root.getWidth() > 0 && root.getHeight() > 0);
         Bitmap picture = Bitmap.createBitmap(root.getWidth(), root.getHeight(), Bitmap.Config.ARGB_8888);
         root.draw(new Canvas(picture));

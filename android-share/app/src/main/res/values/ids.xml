@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- TalkBack actions for things done by swiping. -->
+    <item name="todo_done" type="id" />
+    <item name="todo_remind" type="id" />
+    <item name="card_done" type="id" />
+    <item name="card_later" type="id" />
+    <item name="card_remind" type="id" />
+</resources>

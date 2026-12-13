@@ -106,7 +106,11 @@ public final class SyncJob extends JobService {
                 if (!client.hasSession()) return;
                 Vault vault = Vault.get(app);
                 vault.sync(client, false);
-                if (id == PERIODIC) Chat.prepare(app);
+                Notices.afterSync(app, vault.notes());
+                if (id == PERIODIC) {
+                    Chat.prepare(app);
+                    Notices.sunday(app, vault.notes());
+                }
                 if (id == FOLLOW) {
                     long since = app.getSharedPreferences("sync", MODE_PRIVATE).getLong(FOLLOW_SINCE, 0);
                     followAgain = anyProcessing(vault.notes()) && System.currentTimeMillis() - since < FOLLOW_FOR_MS;

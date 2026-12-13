@@ -55,7 +55,7 @@ final class ReminderViews {
         return day + ", " + DateFormat.getTimeFormat(activity).format(new Date(at));
     }
 
-    private static void pick(Activity activity, String noteId, Runnable changed) {
+    static void pick(Activity activity, String noteId, Runnable changed) {
         Calendar evening = at(0, 19);
         Sheet sheet = new Sheet(activity).sticker("Reminder", Sheet.SIGNAL).title("When should I remind you?");
         if (evening.getTimeInMillis() > System.currentTimeMillis() + 30 * 60_000L) {

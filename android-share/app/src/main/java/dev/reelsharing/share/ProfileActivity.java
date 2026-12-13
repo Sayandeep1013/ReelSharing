@@ -18,10 +18,13 @@ import java.util.Map;
 /** "What you're into": topics with scores, as a map or a list, and the way to Wrapped (docs/profile.md). */
 public final class ProfileActivity extends Activity {
     private static final String EXTRA_TOPIC = "topic";
+    /** Opened as the You tab: the tab bar below, the menu above, no back arrow. */
+    static final String EXTRA_TAB = "you_tab";
 
     private Screen screen;
     private String topic;        // set: the page of one topic
     private boolean list;
+    private boolean tab;
 
     static void topic(Context context, String name) {
         context.startActivity(new Intent(context, ProfileActivity.class).putExtra(EXTRA_TOPIC, name));
@@ -29,8 +32,9 @@ public final class ProfileActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        screen = new Screen(this);
         topic = getIntent().getStringExtra(EXTRA_TOPIC);
+        tab = topic == null && getIntent().getBooleanExtra(EXTRA_TAB, false);
+        screen = tab ? new Screen(this, null, Nav.bar(this, Nav.YOU)) : new Screen(this);
         list = state != null && state.getBoolean("list");
     }
 
@@ -54,7 +58,7 @@ public final class ProfileActivity extends Activity {
         List<Interests.Topic> topics = Interests.topics(notes, new ChatStore(this).asked(), System.currentTimeMillis());
         int y = screen.scroll.getScrollY();
         screen.clear();
-        screen.add(Headers.back(this, "BACK"), 0);
+        screen.add(tab ? Headers.top(this) : Headers.back(this, "BACK"), 0);
         if (topic == null) all(notes, topics); else one(Interests.find(topics, topic));
         Scrolls.keep(screen.scroll, y);
     }
@@ -62,12 +66,13 @@ public final class ProfileActivity extends Activity {
     // ── Every topic ────────────────────────────────────────────────────────
 
     private void all(JSONArray notes, List<Interests.Topic> topics) {
-        screen.add(Sheet.text(this, "What you're into", 30, Sheet.TEXT, Sheet.HEAD), 18);
+        screen.add(tab ? lead(topics) : Sheet.text(this, "What you're into", 30, Sheet.TEXT, Sheet.HEAD), tab ? 12 : 18);
         screen.add(Sheet.text(this, "A guess from what you save, open, finish and ask about. Worked out on this phone.",
                 15, Sheet.MUTED, Sheet.BODY), 10);
-        screen.add(wrapped(Wrapped.counted(notes)), 22);
+        if (!tab) screen.add(wrapped(Wrapped.counted(notes)), 22);
         if (topics.isEmpty()) {
             screen.add(Sheet.text(this, "Topics appear here once your saves have been read.", 15, Sheet.MUTED, Sheet.BODY), 24);
+            if (tab) extras(notes);
             return;
         }
         LinearLayout tabs = new LinearLayout(this);
@@ -76,7 +81,8 @@ public final class ProfileActivity extends Activity {
         screen.add(tabs, 26);
         if (!list) {
             screen.add(new TopicMap(this, topics, name -> topic(this, name)), 14);
-            screen.add(ChatViews.mono(this, "LINES JOIN TOPICS THAT SHARE SAVES. TAP ONE TO OPEN IT.", Sheet.MUTED), 12);
+            screen.add(ChatViews.mono(this, "LINES JOIN TOPICS THAT SHARE SAVES. DRAG ONE, OR TAP IT TO OPEN IT.", Sheet.MUTED), 12);
+            if (tab) extras(notes);
             return;
         }
         LinearLayout rows = Sheet.column(this, 18);
@@ -90,6 +96,31 @@ public final class ProfileActivity extends Activity {
             screen.add(Sheet.text(this, "A topic gets a score from " + Interests.MIN_SAVES + " saves.", 14, Sheet.MUTED, Sheet.BODY), 8);
             screen.add(early, 10);
         }
+        if (tab) extras(notes);
+    }
+
+    /** "Mostly esports. Then chess and animation." from the strongest topics. */
+    private TextView lead(List<Interests.Topic> topics) {
+        List<Interests.Topic> top = new java.util.ArrayList<>();
+        for (Interests.Topic t : topics) if (t.score >= 0 && top.size() < 3) top.add(t);
+        if (top.isEmpty() && !topics.isEmpty()) top.add(topics.get(0));
+        String loud = top.isEmpty() ? "Nothing to go on yet." : "Mostly " + top.get(0).name.toLowerCase(java.util.Locale.getDefault()) + ".";
+        String quiet = top.size() == 3 ? "Then " + top.get(1).name + " and " + top.get(2).name + "."
+                : top.size() == 2 ? "Then " + top.get(1).name + "." : top.isEmpty() ? "Save a few reels." : "";
+        android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder(loud + (quiet.isEmpty() ? "" : " " + quiet));
+        if (!quiet.isEmpty()) text.setSpan(new android.text.style.ForegroundColorSpan(Sheet.MUTED), loud.length() + 1, text.length(), 0);
+        return Sheet.text(this, text, 30, Sheet.TEXT, Sheet.HEAD);
+    }
+
+    /** Below the map on the You tab: Wrapped and what the chat remembers. */
+    private void extras(JSONArray notes) {
+        screen.add(Sheet.text(this, "Reel Wrapped", 18, Sheet.TEXT, Sheet.HEAD), 30);
+        screen.add(wrapped(Wrapped.counted(notes)), 12);
+        screen.add(Sheet.text(this, "What I know about you", 18, Sheet.TEXT, Sheet.HEAD), 30);
+        LinearLayout row = Rows.link(this, "brain", "What the chat remembers", "Tell the chat, or add something yourself", null,
+                v -> startActivity(new Intent(this, MemoryActivity.class)));
+        row.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(this, 14), 0, 0));
+        screen.add(row, 12);
     }
 
     private void show(boolean asList) {

@@ -30,6 +30,7 @@ final class SignInView {
     static View make(Activity activity, int height, boolean busy, View.OnClickListener google) {
         FrameLayout root = new FrameLayout(activity);
         root.setClipChildren(true);
+        root.setBackgroundColor(Sheet.BG);
         Strip strip = new Strip(activity, !busy);
         root.addView(strip, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 

@@ -156,9 +156,10 @@ public final class ScreensTest {
             android.widget.FrameLayout box = new android.widget.FrameLayout(host);
             View hello = SignInView.make(host, 2200, busy, v -> { });
             box.addView(hello, new android.widget.FrameLayout.LayoutParams(1080, 2200));
+            host.setContentView(box);   // on screen: the strip starts falling once it's attached
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.SECONDS);   // the strip has landed
             box.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(2200, View.MeasureSpec.EXACTLY));
             box.layout(0, 0, 1080, 2200);
-            org.robolectric.shadows.ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.SECONDS);   // the strip has landed
             drawView(box, busy ? "signin-busy" : "signin");
             assertEquals(!busy, hasText(hello, "Continue with Google"));
             assertEquals(busy, hasText(hello, "Getting your saves"));

@@ -6,6 +6,12 @@ public final class ShareLinksTest {
         if (!java.util.Objects.equals(expected, actual)) throw new AssertionError(
                 "Expected " + expected + " but got " + actual);
     }
+    static void same(String expected, String... links) {
+        for (String link : links) {
+            String actual = ShareLinks.key(link);
+            if (!expected.equals(actual)) throw new AssertionError(link + " -> " + actual + ", expected " + expected);
+        }
+    }
     public static void main(String[] args) {
         expect("https://www.instagram.com/reel/ABC/?igsh=example",
                 "Check this out! https://www.instagram.com/reel/ABC/?igsh=example");
@@ -23,6 +29,24 @@ public final class ShareLinksTest {
         expect(null, "https://www.youtube.com:8080/watch");
         expect(null, "file:///etc/hosts");
         expect(null, "https://youtu.be/" + "a".repeat(2048));
+        // The same video, however its link was written.
+        same("instagram:DcKEtl5tuiM", "https://www.instagram.com/reel/DcKEtl5tuiM/?igsh=abc",
+                "https://instagram.com/reels/DcKEtl5tuiM", "https://m.instagram.com/someone/reel/DcKEtl5tuiM/");
+        same("instagram:Cxyz", "https://www.instagram.com/p/Cxyz/?img_index=1");
+        same("youtube:abc123", "https://youtu.be/abc123?si=x", "https://www.youtube.com/watch?v=abc123&t=4",
+                "https://m.youtube.com/shorts/abc123/", "https://youtube.com/watch?feature=share&v=abc123");
+        same("tiktok.com/@a/video/42", "https://www.tiktok.com/@a/video/42?is_from_webapp=1");
+        same("reddit.com/r/x/comments/1/y", "https://old.reddit.com/r/x/comments/1/y/");
+        if (ShareLinks.key("not a link") != null || ShareLinks.key(null) != null) throw new AssertionError("junk key");
+        if (!"DcKEtl5tuiM".equals(ShareLinks.keyToken("instagram:DcKEtl5tuiM"))) throw new AssertionError("token");
+        if (!"42".equals(ShareLinks.keyToken("tiktok.com/@a/video/42"))) throw new AssertionError("token path");
+        if (!"instagram".equals(ShareLinks.platform("https://www.instagram.com/reel/A/"))
+                || !"youtube".equals(ShareLinks.platform("https://youtu.be/a"))
+                || !"reddit".equals(ShareLinks.platform("https://v.redd.it/1"))) throw new AssertionError("platform");
+        if (!"Instagram reel".equals(ShareLinks.describe("https://www.instagram.com/reel/A/"))
+                || !"YouTube short".equals(ShareLinks.describe("https://youtube.com/shorts/a"))
+                || !"Reddit post".equals(ShareLinks.describe("https://www.reddit.com/r/x/comments/1/y"))
+                || !"Instagram post".equals(ShareLinks.describe("https://www.instagram.com/p/C/"))) throw new AssertionError("describe");
         System.out.println("ShareLinksTest passed");
     }
 }

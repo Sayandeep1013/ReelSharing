@@ -90,6 +90,24 @@ final class Images {
         });
     }
 
+    /**
+     * For background work such as a notification: the picture now (memory, disk, then the
+     * network), or null. Blocks, so never on the main thread. Not put in the memory cache: a
+     * small decode there would be reused for a full-width cover.
+     */
+    static Bitmap now(Context context, String url, int targetPx) {
+        if (url == null || !url.startsWith("https://")) return null;
+        Bitmap hit = CACHE.get(url);
+        if (hit != null) return hit;
+        File disk = diskFile(context, url);
+        byte[] data = read(disk);
+        if (data == null) {
+            data = fetch(url);
+            if (data != null) write(disk, data);
+        }
+        return data == null ? null : decode(data, targetPx);
+    }
+
     /** Bytes the stored covers take on the phone. */
     static long size(Context context) {
         File[] files = new File(context.getApplicationContext().getCacheDir(), "covers").listFiles();

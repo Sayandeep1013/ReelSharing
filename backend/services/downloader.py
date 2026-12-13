@@ -11,6 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 import imageio_ffmpeg
 import yt_dlp
 
+from services import cover
+
 logger = logging.getLogger(__name__)
 
 
@@ -62,7 +64,10 @@ def _download_sync(url: str, output_dir: str) -> tuple[str, dict]:
 
     output_template = os.path.join(output_dir, "%(id)s.%(ext)s")
     ydl_opts = {
-        "format": "bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/best[ext=mp4][height<=720]/best",
+        # Long side up to 1280: 720x1280 on a vertical reel, 1280x720 on a wide video.
+        # "height<=720" gave vertical reels 405x720 frames, which looked soft in the app.
+        "format": ("bestvideo[ext=mp4][height<=1280][width<=1280]+bestaudio[ext=m4a]"
+                   "/best[ext=mp4][height<=1280][width<=1280]/best"),
         "outtmpl": output_template,
         "quiet": True,
         "no_warnings": True,
@@ -146,7 +151,7 @@ def _download_sync(url: str, output_dir: str) -> tuple[str, dict]:
         "like_count": info.get("like_count"),
         "tags": (info.get("tags") or [])[:20],
         "categories": info.get("categories", []),
-        "thumbnail": info.get("thumbnail", ""),
+        "thumbnail": cover.best_thumbnail(info),
         "webpage_url": info.get("webpage_url", url),
         "platform": platform,
     }

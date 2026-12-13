@@ -24,8 +24,8 @@ from services.content_details import DETAILS_KEY, media_duration
 from services.note_cover import choose_note_cover
 from services.memory import STALE_JOB_AFTER, summary_chunk_text, utcnow
 from services import (
-    ai_keys, collections, downloader, extractor, facts, transcriber, vision, embedder, summarizer, researcher, youtube,
-    page_reader,
+    ai_keys, collections, cover, downloader, extractor, facts, transcriber, vision, embedder, summarizer, researcher,
+    youtube, page_reader,
 )
 
 logger = logging.getLogger(__name__)
@@ -64,9 +64,8 @@ def _step_done(note_id: str, label: str, t0: float):
     logger.info("[%s] ✓  %s  (%.1fs)", note_id[:8], label, time.monotonic() - t0)
 
 
-async def _upload_frame_to_storage(note_id: str, frame: dict) -> dict:
-    path = frame["path"]
-    storage_path = f"{note_id}/frame_{frame['index']:03d}.jpg"
+async def _upload_jpeg(storage_path: str, path: str) -> str | None:
+    """Put a JPEG in the public frames bucket; its public URL, or None."""
     try:
         with open(path, "rb") as f:
             data = f.read()
@@ -75,11 +74,34 @@ async def _upload_frame_to_storage(note_id: str, frame: dict) -> dict:
             data,
             file_options={"content-type": "image/jpeg", "upsert": "true"},
         ))
-        public_url = supabase.storage.from_("frames").get_public_url(storage_path)
+        return supabase.storage.from_("frames").get_public_url(storage_path)
     except Exception as e:
-        logger.error("[%s] ✗ Frame upload FAILED (index=%s, path=%s): %s", note_id[:8], frame["index"], path, e)
-        public_url = None
+        logger.error("✗ Upload FAILED (%s, path=%s): %s", storage_path, path, e)
+        return None
+
+
+async def _upload_frame_to_storage(note_id: str, frame: dict) -> dict:
+    storage_path = f"{note_id}/frame_{frame['index']:03d}.jpg"
+    public_url = await _upload_jpeg(storage_path, frame["path"])
     return {**frame, "storage_path": storage_path, "public_url": public_url}
+
+
+async def _keep_cover(note_id: str, metadata: dict, work_dir: str, platform: str,
+                      video_id: str | None = None) -> dict:
+    """
+    Keep the sharpest cover in our bucket and point the note at it straight away, so the
+    phone shows it while the rest is still being worked on (services/cover.py).
+    Returns the metadata with ``thumbnail`` set to the stored copy.
+    """
+    if metadata.get("source_thumbnail"):
+        return metadata  # already kept on this run (YouTube, then its caption fallback)
+    links = cover.candidates(platform, metadata.get("thumbnail"), video_id)
+    stored = await cover.store(note_id, links, work_dir, _upload_jpeg)
+    if not stored:
+        return metadata
+    metadata = {**metadata, "thumbnail": stored, "source_thumbnail": metadata.get("thumbnail") or ""}
+    await _update_note(note_id, thumbnail_url=stored, metadata=metadata)
+    return metadata
 
 
 async def _save_frames_to_db(note_id: str, frames: list[dict]):
@@ -235,12 +257,13 @@ async def _page_fallback(note_id: str, url: str, platform: str, work_dir: str, b
                          if v and k in ("title", "uploader", "thumbnail", "webpage_url", "duration")})
     await _update_note(note_id, title=(metadata.get("title") or "")[:255],
                  thumbnail_url=metadata.get("thumbnail", ""), metadata=metadata)
+    metadata = await _keep_cover(note_id, metadata, work_dir, platform)
 
     frames = []
-    raw, cover = os.path.join(work_dir, "cover.raw"), os.path.join(work_dir, "cover.jpg")
-    if await page_reader.download_image(metadata.get("thumbnail", ""), raw) and _to_jpeg(raw, cover):
+    raw, cover_path = os.path.join(work_dir, "cover.raw"), os.path.join(work_dir, "cover.jpg")
+    if await page_reader.download_image(metadata.get("thumbnail", ""), raw) and _to_jpeg(raw, cover_path):
         await _status(note_id, "analyzing", "Looking at the cover image...")
-        analyzed = await vision.analyze_frame({"index": 0, "timestamp_seconds": 0.0, "path": cover})
+        analyzed = await vision.analyze_frame({"index": 0, "timestamp_seconds": 0.0, "path": cover_path})
         uploaded = await _upload_frame_to_storage(note_id, analyzed)
         await _save_frames_to_db(note_id, [uploaded])
         frames = [uploaded]
@@ -376,6 +399,7 @@ async def _run(note_id: str, url: str | None, local_video_path: str | None, keys
             metadata = await youtube.get_metadata(url, video_id)
             await _update_note(note_id, title=metadata.get("title", "")[:255],
                          thumbnail_url=metadata.get("thumbnail", ""), metadata=metadata)
+            metadata = await _keep_cover(note_id, metadata, work_dir, "youtube", video_id)
             await _status(note_id, "transcribing", "Fetching YouTube captions...")
             try:
                 transcript_segments = await asyncio.to_thread(youtube.get_transcript, video_id)
@@ -408,6 +432,7 @@ async def _run(note_id: str, url: str | None, local_video_path: str | None, keys
             if video_path:
                 await _update_note(note_id, title=metadata.get("title", "")[:255],
                              thumbnail_url=metadata.get("thumbnail", ""), metadata=metadata)
+                metadata = await _keep_cover(note_id, metadata, work_dir, platform)
                 transcript_segments, uploaded_frames = await _analyze_video(note_id, video_path, work_dir)
 
         else:

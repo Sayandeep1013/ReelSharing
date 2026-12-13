@@ -60,8 +60,15 @@ final class Labels {
         return out;
     }
 
-    /** Best cover: our stored first frame (stable), else the platform thumbnail (may expire). */
+    /**
+     * Best cover: the sharp copy of the platform's cover kept in our bucket (saves from 0.10.1
+     * on), else our stored first frame (stable, but soft on older saves), else the platform
+     * thumbnail (may expire).
+     */
     static String cover(JSONObject note) {
+        String kept = note.optString("thumbnail_url", "");
+        if (kept.startsWith("https://") && kept.contains("/storage/v1/object/public/frames/")
+                && kept.endsWith("/cover.jpg")) return kept;
         JSONArray frames = note.optJSONArray("note_frames");
         String best = null;
         int bestIndex = Integer.MAX_VALUE;

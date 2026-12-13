@@ -69,6 +69,12 @@ public final class SaveJob extends JobService {
         }
     }
 
+    /** Stop a save that hasn't started yet (its row was deleted on the phone). */
+    static void cancel(Context context, String url) {
+        JobScheduler jobs = context.getSystemService(JobScheduler.class);
+        if (jobs != null) jobs.cancel(idFor(url));
+    }
+
     private static JobInfo.Builder job(Context context, int id, String url) {
         PersistableBundle extras = new PersistableBundle();
         extras.putString(URL, url);
@@ -94,27 +100,32 @@ public final class SaveJob extends JobService {
             if (!run.compareAndSet(WAITING, SENT)) return;
             try {
                 JSONObject receipt = new ReelClient(app).queue(url);
+                String noteId = receipt.optString("note_id");
+                Vault.get(app).adoptShared(url, noteId);
                 SyncJob.follow(app);   // bring the summary onto the phone once the server is done
                 JSONObject ai = receipt.optJSONObject("ai");
                 String mode = ai == null ? "" : ai.optString("mode");
                 if ("none".equals(mode)) {
+                    SaveNotices.untrack(app, noteId);
                     notify(app, url, "Saved. Add your AI key to summarise it",
                             "Your free reels are used up. Add your own free Groq key, then tap Retry on the save.",
                             keys(app));
                 } else if ("free".equals(mode)) {
                     int left = ai.optInt("free_left");
-                    notify(app, url, "Saved to your vault", "Summarising it now. " + left
-                            + (left == 1 ? " free reel" : " free reels") + " left before you need your own AI key.",
-                            vault(app));
+                    SaveNotices.track(app, url, noteId, "Summarising it now. " + left
+                            + (left == 1 ? " free reel" : " free reels") + " left before you need your own AI key.");
                 } else {
-                    notify(app, url, "Saved to your vault",
-                            "Summarising it now. It'll be waiting in ReelSharing.", vault(app));
+                    SaveNotices.track(app, url, noteId, "Summarising it now. Pull down any time to see how far it got.");
                 }
             } catch (ReelClient.SignInRequired e) {
+                Vault.get(app).dropShared(url);
                 notify(app, url, "Sign in to save this",
                         "Your ReelSharing sign-in expired. Tap to sign in and save it.", reshare(app, url));
             } catch (Exception e) {
-                // The server may or may not have taken it: don't send it again blindly.
+                // The server may or may not have taken it: don't send it again blindly. If it
+                // did, the next sync swaps the phone's row for the server's.
+                Vault.get(app).failShared(url, "The server didn't confirm it. If it doesn't turn up after the next sync, tap Retry.");
+                SyncJob.follow(app);
                 notify(app, url, "Couldn't confirm the save",
                         "Check your vault. If it isn't there, share it to ReelSharing again.", vault(app));
             } finally {
@@ -133,7 +144,7 @@ public final class SaveJob extends JobService {
 
     // ── Notifications ──────────────────────────────────────────────────────
 
-    private static PendingIntent vault(Context context) {
+    static PendingIntent vault(Context context) {
         Intent open = new Intent(context, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         return PendingIntent.getActivity(context, 0, open,

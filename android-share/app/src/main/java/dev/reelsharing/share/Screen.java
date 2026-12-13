@@ -18,6 +18,7 @@ final class Screen {
     final ScrollView scroll;
     final LinearLayout column;
     private final Activity activity;
+    private final Gestures.PageRoot root;
 
     Screen(Activity activity) {
         this(activity, null, null);
@@ -26,11 +27,15 @@ final class Screen {
     /** With bars that stay put above and below the scrolling part (the chat's header and its message box). */
     Screen(Activity activity, View header, View footer) {
         this.activity = activity;
-        FrameLayout root = new FrameLayout(activity);
+        Gestures.PageRoot root = new Gestures.PageRoot(activity);
+        this.root = root;
         root.setBackgroundColor(Sheet.BG);
         scroll = new ScrollView(activity);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
+        // Stretch at the ends even when the page fits the screen (the Ask page, a short chat):
+        // the page gives under your finger and springs back instead of feeling nailed down.
+        scroll.setOverScrollMode(View.OVER_SCROLL_ALWAYS);
         column = new LinearLayout(activity);
         column.setOrientation(LinearLayout.VERTICAL);
         int side = Sheet.px(activity, 20);
@@ -84,6 +89,16 @@ final class Screen {
     @SuppressWarnings("deprecation")
     private static int legacyBottom(WindowInsets insets) {
         return insets.getSystemWindowInsetBottom();
+    }
+
+    /** Swipe sideways between tabs on this page. */
+    void pager(Gestures.Pager pager) {
+        root.pager(scroll, pager);
+    }
+
+    /** Ease the page in from one side: +1 from the right (the next tab), -1 from the left, 0 not at all. */
+    void slideIn(int dir) {
+        Gestures.slideIn(scroll, dir);
     }
 
     void clear() {

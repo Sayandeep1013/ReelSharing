@@ -86,6 +86,7 @@ final class TodoRows {
         tick.setOnClickListener(v -> { tick.setOnClickListener(null); finish.run(); });
         top.setOnClickListener(v -> NoteActivity.open(activity, item.noteId()));
 
+        Gestures.keepOff(top);   // the page doesn't change tab while you swipe a to-do
         // Swiping: the row follows the finger; past a third of its width it does the side's action.
         int slop = ViewConfiguration.get(activity).getScaledTouchSlop();
         float[] start = new float[2];

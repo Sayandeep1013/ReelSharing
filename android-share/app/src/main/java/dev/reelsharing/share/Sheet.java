@@ -224,7 +224,8 @@ final class Sheet {
 
     Dialog create() {
         if (actions.getChildCount() > 0) card.addView(actions, wide(activity, 22));
-        FrameLayout root = new FrameLayout(activity);
+        // Pull the sheet down to close it, like tapping outside.
+        FrameLayout root = new Gestures.SheetDrag(activity, dialog, card, cancelable, 0.6f);
         root.addView(card, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);

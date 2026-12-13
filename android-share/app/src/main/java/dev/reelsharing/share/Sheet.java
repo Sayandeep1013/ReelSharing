@@ -184,7 +184,8 @@ final class Sheet {
     }
 
     Sheet view(View content) {
-        card.addView(content, wide(activity, 16));
+        // Straight under the handle when there is no title, as in the drawn sheets.
+        card.addView(content, wide(activity, card.getChildCount() == 1 ? 0 : 16));
         return this;
     }
 

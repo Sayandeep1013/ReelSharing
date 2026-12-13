@@ -3,7 +3,9 @@ package dev.reelsharing.share;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.Dialog;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -171,13 +173,18 @@ final class SavesGrid {
             busy.setGravity(Gravity.CENTER);
             frame.addView(busy, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         } else if ("new".equals(state)) {
-            // A 10 dp orange dot, top left, with a soft dark ring so it reads on any cover.
+            // A 10 dp orange dot, top left, inside a soft dark ring so it reads on any cover.
             View dot = new View(activity);
+            GradientDrawable ring = new GradientDrawable();
+            ring.setShape(GradientDrawable.OVAL);
+            ring.setColor(0x990E0E0C);
             GradientDrawable d = new GradientDrawable();
             d.setShape(GradientDrawable.OVAL);
             d.setColor(Sheet.SIGNAL);
-            d.setStroke(Sheet.px(activity, 3), 0x990E0E0C);
-            dot.setBackground(d);
+            LayerDrawable both = new LayerDrawable(new Drawable[]{ring, d});
+            int three = Sheet.px(activity, 3);
+            both.setLayerInset(1, three, three, three, three);
+            dot.setBackground(both);
             FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(Sheet.px(activity, 16), Sheet.px(activity, 16), Gravity.TOP | Gravity.START);
             p.setMargins(Sheet.px(activity, 5), Sheet.px(activity, 5), 0, 0);
             frame.addView(dot, p);
@@ -345,6 +352,7 @@ final class SavesGrid {
         t.addView(Icons.view(activity, icon, Sheet.TEXT, 22), new LinearLayout.LayoutParams(Sheet.px(activity, 22), Sheet.px(activity, 22)));
         TextView w = Sheet.text(activity, word, 12.5f, Sheet.TEXT, Sheet.BODY);
         w.setSingleLine(true);
+        w.setGravity(Gravity.CENTER_HORIZONTAL);
         w.setPadding(0, Sheet.px(activity, 7), 0, 0);
         t.addView(w);
         t.setContentDescription(word);

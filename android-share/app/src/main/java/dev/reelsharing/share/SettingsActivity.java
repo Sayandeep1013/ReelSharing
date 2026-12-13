@@ -126,7 +126,9 @@ public final class SettingsActivity extends Activity {
             View dot = new View(this);
             dot.setBackground(swatch(Look.COLOUR_VALUES[i], on));
             cell.addView(dot, new LinearLayout.LayoutParams(Sheet.px(this, 52), Sheet.px(this, 52)));
-            cell.addView(Sheet.text(this, name, 12, on ? Sheet.TEXT : Sheet.MUTED, on ? Sheet.BOLD : Sheet.BODY));
+            TextView label = Sheet.text(this, name, 12, on ? Sheet.TEXT : Sheet.MUTED, on ? Sheet.BOLD : Sheet.BODY);
+            label.setGravity(Gravity.CENTER_HORIZONTAL);
+            cell.addView(label);
             cell.setContentDescription(name + (on ? ", picked" : ""));
             cell.setSelected(on);
             cell.setOnClickListener(v -> {

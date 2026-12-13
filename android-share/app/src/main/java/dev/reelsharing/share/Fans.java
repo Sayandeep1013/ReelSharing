@@ -36,6 +36,8 @@ final class Fans {
         Vault vault = Vault.get(activity);
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setClipChildren(false);   // tipped covers reach a little past their fan
+        row.setClipToPadding(false);
         int side = Sheet.px(activity, 20);
         row.setPadding(side, Sheet.px(activity, 4), side, Sheet.px(activity, 6));
         for (int i = 0; collections != null && i < collections.length(); i++) {
@@ -53,6 +55,7 @@ final class Fans {
         HorizontalScrollView scroll = new HorizontalScrollView(activity);
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.setClipToPadding(false);
+        scroll.setClipChildren(false);
         scroll.addView(row);
         return scroll;
     }
@@ -96,6 +99,7 @@ final class Fans {
     private static View fan(Activity activity, List<String> covers, String title, String sub, View.OnClickListener click) {
         LinearLayout fan = new LinearLayout(activity);
         fan.setOrientation(LinearLayout.VERTICAL);
+        fan.setClipChildren(false);
         FrameLayout pile = new FrameLayout(activity);
         pile.setClipChildren(false);
         int w = Sheet.px(activity, 84), h = Sheet.px(activity, 118);

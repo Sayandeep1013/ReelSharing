@@ -1,23 +1,32 @@
-import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
-import { Toaster } from "sonner";
+import type { Metadata, Viewport } from "next";
+import { inter, mono, sofia } from "./fonts";
+import { THEME_SCRIPT } from "@/lib/theme";
+import ThemedToaster from "@/components/ThemedToaster";
 import "./globals.css";
 
-const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
-const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
-
 export const metadata: Metadata = {
-  title: "ReelSharing — Your Video Memory Vault",
+  title: "ReelSharing: save the reel, keep what’s in it",
   description:
-    "Turn any video into a structured knowledge note. Paste a link, get AI-powered summaries, transcripts, and key frames.",
+    "Share a reel and keep scrolling. ReelSharing watches it, writes down what matters, and tells you what to do with it.",
+};
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#F6F7F5" },
+    { media: "(prefers-color-scheme: dark)", color: "#0E0E0C" },
+  ],
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" suppressHydrationWarning>
-      <body className={`${geistSans.variable} ${geistMono.variable} antialiased`}>
+    // The theme script sets data-theme before React loads, so the server's HTML differs there.
+    <html lang="en" suppressHydrationWarning className={`${inter.variable} ${sofia.variable} ${mono.variable}`}>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
+      <body>
         {children}
-        <Toaster richColors position="top-right" />
+        <ThemedToaster />
       </body>
     </html>
   );

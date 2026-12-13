@@ -24,7 +24,8 @@ final class MenuSheet {
         JSONArray collections = vault.ready() ? vault.collections() : new JSONArray();
         int saves = Wrapped.counted(notes);
         Dialog[] dialog = new Dialog[1];
-        LinearLayout list = Sheet.column(activity, 12);
+        LinearLayout list = new LinearLayout(activity);
+        list.setOrientation(LinearLayout.VERTICAL);
 
         LinearLayout first = group(activity);
         first.addView(Rows.item(activity, "square-check-big", "To-dos", null, count(Todos.open(notes).size()),
@@ -50,6 +51,7 @@ final class MenuSheet {
                     if (left > 0) Toast.makeText(activity, "Save " + left + " more to open it", Toast.LENGTH_SHORT).show();
                     else activity.startActivity(new Intent(activity, WrappedActivity.class));
                 })));
+        list.addView(rule(activity));
         list.addView(second);
 
         LinearLayout third = group(activity);
@@ -57,6 +59,7 @@ final class MenuSheet {
                 go(dialog, () -> Tabs.open(activity, ReelClient.WEB + "/dashboard"))));
         third.addView(Rows.item(activity, "settings", "Settings", UpdateNotice.available(activity) ? "An update is ready" : null, null,
                 go(dialog, () -> activity.startActivity(new Intent(activity, SettingsActivity.class)))));
+        list.addView(rule(activity));
         list.addView(third);
 
         ScrollView scroll = new ScrollView(activity);
@@ -78,9 +81,16 @@ final class MenuSheet {
     static LinearLayout group(Activity activity) {
         LinearLayout group = new LinearLayout(activity);
         group.setOrientation(LinearLayout.VERTICAL);
-        group.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 14), 0, 0));
-        group.setClipToOutline(true);
+        group.setPadding(0, Sheet.px(activity, 8), 0, Sheet.px(activity, 8));
         return group;
+    }
+
+    /** The line between two groups. */
+    private static View rule(Activity activity) {
+        View line = new View(activity);
+        line.setBackgroundColor(Sheet.LINE);
+        line.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        return line;
     }
 
     /** Every collection, each opening its page; and the way to sort saves in your own words. */

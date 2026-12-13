@@ -63,6 +63,33 @@ final class Images {
         });
     }
 
+    /** For views that draw a cover themselves: {@code done} gets the bitmap on the main thread (never null). */
+    interface Got {
+        void got(Bitmap bitmap);
+    }
+
+    /** Load {@code url} for drawing by hand, e.g. inside a topic's circle on the map. */
+    static void bitmap(Context context, String url, int targetPx, Got done) {
+        if (url == null || !url.startsWith("https://")) return;
+        Bitmap hit = CACHE.get(url);
+        if (hit != null) {
+            done.got(hit);
+            return;
+        }
+        final File disk = diskFile(context, url);
+        POOL.execute(() -> {
+            byte[] data = read(disk);
+            if (data == null) {
+                data = fetch(url);
+                if (data != null) write(disk, data);
+            }
+            Bitmap bitmap = data == null ? null : decode(data, targetPx);
+            if (bitmap == null) return;
+            CACHE.put(url, bitmap);
+            MAIN.post(() -> done.got(bitmap));
+        });
+    }
+
     /** Bytes the stored covers take on the phone. */
     static long size(Context context) {
         File[] files = new File(context.getApplicationContext().getCacheDir(), "covers").listFiles();

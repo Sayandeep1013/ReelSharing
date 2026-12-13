@@ -39,7 +39,7 @@ final class Sheet {
     static final int RAISED = 0xFF22211E;
     static final int LINE = 0xFF34322D;
     static final int TEXT = 0xFFF2EFE8;
-    static final int MUTED = 0xFF8E8A80;
+    static final int MUTED = 0xFF9A968B;
     /** The one colour for what you can act on. The user picks it in Settings (Look.java); orange by default. */
     static int SIGNAL = 0xFFFF5A1F;
 
@@ -66,9 +66,9 @@ final class Sheet {
         dialog = new Dialog(activity);
         card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(px(activity, 24), px(activity, 22), px(activity, 24), px(activity, 20));
-        card.setBackground(shape(SURFACE, px(activity, 22), px(activity, 1), LINE));
-        card.setElevation(px(activity, 8));
+        card.setPadding(px(activity, 22), px(activity, 10), px(activity, 22), px(activity, 24));
+        card.setBackground(top(SURFACE, px(activity, 24)));
+        card.addView(handle(activity));
         actions = new LinearLayout(activity);
         actions.setOrientation(LinearLayout.VERTICAL);
     }
@@ -85,6 +85,26 @@ final class Sheet {
         drawable.setCornerRadius(radius);
         if (stroke > 0) drawable.setStroke(stroke, strokeColor);
         return drawable;
+    }
+
+    /** A sheet's background: rounded only along the top, flush with the bottom of the screen. */
+    static GradientDrawable top(int fill, float radius) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(fill);
+        drawable.setCornerRadii(new float[]{radius, radius, radius, radius, 0, 0, 0, 0});
+        return drawable;
+    }
+
+    /** The small bar at the top of a sheet that says it can be pulled down. */
+    static View handle(Context context) {
+        View bar = new View(context);
+        bar.setBackground(shape(LINE, px(context, 9), 0, 0));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(px(context, 38), px(context, 4));
+        params.gravity = Gravity.CENTER_HORIZONTAL;
+        params.bottomMargin = px(context, 10);
+        bar.setLayoutParams(params);
+        bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return bar;
     }
 
     static TextView text(Context context, CharSequence value, float sp, int color, Typeface face) {
@@ -152,19 +172,20 @@ final class Sheet {
     Sheet title(CharSequence value) {
         TextView title = text(activity, value, 27, TEXT, HEAD);
         title.setLineSpacing(0, 1.0f);
-        card.addView(title, wide(activity, 0));
+        card.addView(title, wide(activity, 12));
         return this;
     }
 
     Sheet message(CharSequence value) {
-        TextView message = text(activity, value, 15, MUTED, BODY);
+        TextView message = text(activity, value, 14.5f, 0xFFC9C5BB, BODY);
         message.setLineSpacing(px(2), 1f);
-        card.addView(message, wide(activity, 8));
+        card.addView(message, wide(activity, 6));
         return this;
     }
 
     Sheet view(View content) {
-        card.addView(content, wide(activity, 16));
+        // Straight under the handle when there is no title, as in the drawn sheets.
+        card.addView(content, wide(activity, card.getChildCount() == 1 ? 0 : 16));
         return this;
     }
 
@@ -204,7 +225,6 @@ final class Sheet {
     Dialog create() {
         if (actions.getChildCount() > 0) card.addView(actions, wide(activity, 22));
         FrameLayout root = new FrameLayout(activity);
-        root.setPadding(px(10), px(10), px(10), px(14));
         root.addView(card, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);

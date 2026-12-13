@@ -15,6 +15,27 @@ final class Times {
 
     private Times() {}
 
+    /** "just now", "5 minutes ago", "yesterday", "5 days ago", "3 weeks ago". Empty for an unknown time. */
+    static String ago(long at) {
+        if (at <= 0) return "";
+        long minutes = Math.max(0, (System.currentTimeMillis() - at) / 60_000);
+        if (minutes < 1) return "just now";
+        if (minutes < 60) return minutes + (minutes == 1 ? " minute ago" : " minutes ago");
+        long hours = minutes / 60;
+        if (hours < 24) return hours + (hours == 1 ? " hour ago" : " hours ago");
+        long days = hours / 24;
+        if (days == 1) return "yesterday";
+        if (days < 14) return days + " days ago";
+        if (days < 60) return (days / 7) + " weeks ago";
+        return (days / 30) + " months ago";
+    }
+
+    /** "Saved 5 days ago", from a save's created_at; empty when it has none. */
+    static String saved(org.json.JSONObject note) {
+        String ago = ago(parse(note.optString("created_at", "")));
+        return ago.isEmpty() ? "" : "Saved " + ago;
+    }
+
     /** Milliseconds since the epoch, or -1 when the value is missing or unreadable. */
     static long parse(String value) {
         if (value == null || value.isEmpty() || "null".equals(value)) return -1;

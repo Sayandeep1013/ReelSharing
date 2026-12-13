@@ -36,7 +36,7 @@ public final class ChatsActivity extends Activity {
         screen.add(searchBox(), 4);
         rows = Sheet.column(this, 0);
         screen.add(rows, 0);
-        TextView hint = Sheet.text(this, "Hold a chat to rename, pin or delete it.\nOn this phone and in your account.", 12, Sheet.MUTED, Sheet.BODY);
+        TextView hint = Sheet.text(this, "Hold a chat to rename, pin or delete it.\nOn this phone and in your account.", 13, Sheet.MUTED, Sheet.BODY);
         hint.setGravity(Gravity.CENTER);
         screen.add(hint, 22);
         TextView clear = Sheet.text(this, "Delete all chats", 14, Sheet.SIGNAL, Sheet.BOLD);
@@ -66,12 +66,13 @@ public final class ChatsActivity extends Activity {
         box.setSingleLine(true);
         box.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         android.graphics.drawable.Drawable glass = Icons.drawable(this, "search", Sheet.MUTED);
-        glass.setBounds(0, 0, Sheet.px(this, 20), Sheet.px(this, 20));
+        glass.setBounds(0, 0, Sheet.px(this, 22), Sheet.px(this, 22));
         box.setCompoundDrawablesRelative(glass, null, null, null);
-        box.setCompoundDrawablePadding(Sheet.px(this, 10));
+        box.setCompoundDrawablePadding(Sheet.px(this, 11));
         int pad = Sheet.px(this, 14);
         box.setPadding(pad, Sheet.px(this, 12), pad, Sheet.px(this, 12));
-        box.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(this, 12), Sheet.px(this, 1), Sheet.LINE));
+        box.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(this, 13), 0, 0));   // filled, no edge, as in the mockup
+        box.setMinHeight(Sheet.px(this, 48));
         box.setContentDescription("Search your chats");
         box.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
@@ -101,36 +102,17 @@ public final class ChatsActivity extends Activity {
             String g = s.pinned && query.isEmpty() ? "Pinned" : day(s.at);
             if (!g.equals(group)) {
                 group = g;
-                rows.addView(Sheet.text(this, g, 13, Sheet.MUTED, Sheet.BOLD), Sheet.wide(this, 22));
-                list = Sheet.column(this, 8);
-                rows.addView(list, Sheet.wide(this, 10));
+                rows.addView(Sheet.text(this, g, 21, Sheet.TEXT, Sheet.HEAD), Sheet.wide(this, 22));
+                list = Sheet.column(this, 0);
+                rows.addView(list, Sheet.wide(this, 6));
             }
             list.addView(row(s));
         }
     }
 
     private View row(ChatStore.Summary s) {
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(Sheet.px(this, 14), Sheet.px(this, 12), Sheet.px(this, 14), Sheet.px(this, 12));
-        row.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(this, 14), 0, 0));
-        row.setForeground(Sheet.ripple(this, Sheet.px(this, 14)));
-        LinearLayout words = Sheet.column(this, 3);
-        TextView title = Sheet.text(this, s.title, 15, Sheet.TEXT, Sheet.BOLD);
-        title.setMaxLines(2);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        words.addView(title);
-        String last = s.last == null ? "" : s.last.replace('\n', ' ').trim();
-        if (!last.isEmpty()) {
-            TextView preview = Sheet.text(this, last, 13, Sheet.MUTED, Sheet.BODY);
-            preview.setSingleLine(true);
-            preview.setEllipsize(TextUtils.TruncateAt.END);
-            words.addView(preview);
-        }
-        row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        if (s.pinned) row.addView(Icons.view(this, "pin", Sheet.MUTED, 16), new LinearLayout.LayoutParams(Sheet.px(this, 16), Sheet.px(this, 16)));
-        row.setContentDescription(s.title + (s.pinned ? ", pinned" : "") + ". " + last);
-        row.setOnClickListener(v -> startActivity(new Intent(this, ChatActivity.class).putExtra(ChatActivity.EXTRA_CHAT, s.id)));
+        LinearLayout row = ChatViews.past(this, s,
+                v -> startActivity(new Intent(this, ChatActivity.class).putExtra(ChatActivity.EXTRA_CHAT, s.id)));
         row.setOnLongClickListener(v -> {
             Rows.buzz(v);
             actions(s);

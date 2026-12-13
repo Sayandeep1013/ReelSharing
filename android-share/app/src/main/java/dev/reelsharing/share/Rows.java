@@ -25,7 +25,7 @@ final class Rows {
     static LinearLayout item(Activity activity, String icon, String title, String sub, String count, View.OnClickListener click) {
         LinearLayout row = base(activity, icon, title, sub);
         if (count != null) {
-            TextView n = Sheet.text(activity, count, 13, Sheet.MUTED, Sheet.MONO);
+            TextView n = Sheet.text(activity, count, 14, Sheet.MUTED, Sheet.MONO);
             n.setPadding(Sheet.px(activity, 8), 0, 0, 0);
             row.addView(n);
         }
@@ -37,7 +37,7 @@ final class Rows {
     static LinearLayout link(Activity activity, String icon, String title, String sub, String value, View.OnClickListener click) {
         LinearLayout row = base(activity, icon, title, sub);
         if (value != null && !value.isEmpty()) {
-            TextView v = Sheet.text(activity, value, 13, Sheet.MUTED, Sheet.BODY);
+            TextView v = Sheet.text(activity, value, 14, Sheet.MUTED, Sheet.BODY);
             v.setPadding(Sheet.px(activity, 8), 0, Sheet.px(activity, 2), 0);
             row.addView(v);
         }
@@ -52,13 +52,13 @@ final class Rows {
         View knob = new View(activity);
         LinearLayout track = new LinearLayout(activity);
         track.setPadding(Sheet.px(activity, 3), Sheet.px(activity, 3), Sheet.px(activity, 3), Sheet.px(activity, 3));
-        track.addView(knob, new LinearLayout.LayoutParams(Sheet.px(activity, 18), Sheet.px(activity, 18)));
-        row.addView(track, new LinearLayout.LayoutParams(Sheet.px(activity, 42), Sheet.px(activity, 24)));
+        track.addView(knob, new LinearLayout.LayoutParams(Sheet.px(activity, 22), Sheet.px(activity, 22)));
+        row.addView(track, new LinearLayout.LayoutParams(Sheet.px(activity, 48), Sheet.px(activity, 28)));
         boolean[] state = {on};
         Runnable paint = () -> {
             track.setGravity(state[0] ? Gravity.END : Gravity.START);
-            track.setBackground(Sheet.shape(state[0] ? Sheet.SIGNAL : Sheet.LINE, Sheet.px(activity, 12), 0, 0));
-            knob.setBackground(Sheet.shape(state[0] ? Sheet.BG : Sheet.MUTED, Sheet.px(activity, 9), 0, 0));
+            track.setBackground(Sheet.shape(state[0] ? Sheet.SIGNAL : Sheet.LINE, Sheet.px(activity, 99), 0, 0));
+            knob.setBackground(Sheet.shape(state[0] ? Sheet.BG : Sheet.TEXT, Sheet.px(activity, 11), 0, 0));
         };
         paint.run();
         row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
@@ -82,13 +82,13 @@ final class Rows {
     static LinearLayout segments(Activity activity, String[] options, String current, Pick pick) {
         LinearLayout row = new LinearLayout(activity);
         row.setPadding(Sheet.px(activity, 3), Sheet.px(activity, 3), Sheet.px(activity, 3), Sheet.px(activity, 3));
-        row.setBackground(Sheet.shape(Sheet.BG, Sheet.px(activity, 12), 0, 0));
+        row.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 11), 0, 0));
         for (String option : options) {
             boolean on = option.equals(current);
-            TextView b = Sheet.text(activity, option, 13, on ? Sheet.BG : Sheet.MUTED, on ? Sheet.BOLD : Sheet.BODY);
+            TextView b = Sheet.text(activity, option, 14, on ? Sheet.BG : Sheet.MUTED, on ? Sheet.BOLD : Sheet.BODY);
             b.setGravity(Gravity.CENTER);
             b.setSingleLine(true);
-            b.setPadding(Sheet.px(activity, 6), Sheet.px(activity, 9), Sheet.px(activity, 6), Sheet.px(activity, 9));
+            b.setPadding(Sheet.px(activity, 4), Sheet.px(activity, 8), Sheet.px(activity, 4), Sheet.px(activity, 8));
             b.setBackground(on ? Sheet.shape(Sheet.TEXT, Sheet.px(activity, 9), 0, 0) : Sheet.ripple(activity, Sheet.px(activity, 9)));
             b.setSelected(on);
             b.setOnClickListener(v -> {
@@ -100,14 +100,33 @@ final class Rows {
         return row;
     }
 
-    /** A labelled box holding something (segments, colour swatches). */
+    /** A label over something (segments, colour swatches), flat on the page like the rows around it. */
     static LinearLayout box(Activity activity, String label, View content) {
-        LinearLayout box = Sheet.column(activity, 10);
-        box.setPadding(Sheet.px(activity, 14), Sheet.px(activity, 12), Sheet.px(activity, 14), Sheet.px(activity, 14));
-        box.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 14), 0, 0));
-        box.addView(Sheet.text(activity, label, 14, Sheet.TEXT, Sheet.BOLD));
+        LinearLayout box = Sheet.column(activity, 11);
+        box.setPadding(0, Sheet.px(activity, 13), 0, Sheet.px(activity, 15));
+        box.addView(Sheet.text(activity, label, 15, Sheet.TEXT, Sheet.BODY));
         box.addView(content);
         return box;
+    }
+
+    /** Rows one under the other, a faint line between each two, as in the mockup's lists. */
+    static LinearLayout list(Activity activity) {
+        LinearLayout list = new LinearLayout(activity);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE);
+        android.graphics.drawable.GradientDrawable line = new android.graphics.drawable.GradientDrawable();
+        line.setSize(1, 1);
+        line.setColor(0xFF262520);
+        list.setDividerDrawable(line);
+        return list;
+    }
+
+    /** A section title in a list page: Sofia, white. */
+    static TextView heading(Activity activity, String title, int topDp) {
+        TextView h = Sheet.text(activity, title, 22, Sheet.TEXT, Sheet.HEAD);
+        h.setPadding(0, Sheet.px(activity, topDp), 0, Sheet.px(activity, 6));
+        if (android.os.Build.VERSION.SDK_INT >= 28) h.setAccessibilityHeading(true);
+        return h;
     }
 
     static void buzz(View view) {
@@ -119,19 +138,18 @@ final class Rows {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(Sheet.px(activity, 54));
-        row.setPadding(Sheet.px(activity, 14), Sheet.px(activity, 10), Sheet.px(activity, 14), Sheet.px(activity, 10));
-        row.setBackground(Sheet.ripple(activity, Sheet.px(activity, 14)));
-        row.addView(Icons.view(activity, icon, Sheet.TEXT, 20), new LinearLayout.LayoutParams(Sheet.px(activity, 20), Sheet.px(activity, 20)));
+        row.setPadding(0, Sheet.px(activity, 8), 0, Sheet.px(activity, 8));
+        row.setBackground(Sheet.ripple(activity, Sheet.px(activity, 12)));
+        row.addView(Icons.view(activity, icon, Sheet.MUTED, 22), new LinearLayout.LayoutParams(Sheet.px(activity, 22), Sheet.px(activity, 22)));
         LinearLayout words = new LinearLayout(activity);
         words.setOrientation(LinearLayout.VERTICAL);
-        words.setPadding(Sheet.px(activity, 14), 0, 0, 0);
+        words.setPadding(Sheet.px(activity, 15), 0, Sheet.px(activity, 8), 0);
         TextView main = Sheet.text(activity, title, 15, Sheet.TEXT, Sheet.BODY);
         main.setSingleLine(true);
         main.setEllipsize(TextUtils.TruncateAt.END);
         words.addView(main);
         if (sub != null && !sub.isEmpty()) {
-            TextView small = Sheet.text(activity, sub, 12, Sheet.MUTED, Sheet.BODY);
-            small.setPadding(0, Sheet.px(activity, 2), 0, 0);
+            TextView small = Sheet.text(activity, sub, 13, Sheet.MUTED, Sheet.BODY);
             words.addView(small);
         }
         row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));

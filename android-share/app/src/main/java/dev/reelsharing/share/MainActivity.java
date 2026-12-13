@@ -583,12 +583,12 @@ public final class MainActivity extends Activity {
             return;
         }
         screen.add(lead(open.isEmpty() ? "Nothing left to try." : open.size() + (open.size() == 1 ? " thing to try." : " things to try."),
-                unopened == 0 ? "Every save opened." : (unopened == 1 ? "One save" : unopened + " saves") + " never opened."), 12);
+                unopened == 0 ? "Every save opened." : (unopened == 1 ? "One save" : unopened + " saves") + " never opened."), 4);
         View pile = CardStack.of(this, notes, this::redrawNow);
-        if (pile != null) screen.add(pile, 14);
+        if (pile != null) screen.add(pile, 16);
         addDue(recap.optJSONArray("due_reminders"));
         if (!open.isEmpty()) {
-            screen.add(section("Next up", "All " + open.size(), v -> startActivity(new Intent(this, TodosActivity.class))), 28);
+            screen.add(section("Next up", "All " + open.size(), v -> startActivity(new Intent(this, TodosActivity.class))), 30);
             LinearLayout list = Sheet.column(this, 8);
             java.util.Set<String> shownSaves = new java.util.HashSet<>();
             for (Todos.Item item : open) {
@@ -598,20 +598,20 @@ public final class MainActivity extends Activity {
             }
             screen.add(list, 12);
         }
-        screen.add(section("Collections", null, null), 28);
+        screen.add(section("Collections", null, null), 30);
         // After a command: draw what it changed (already synced), then catch up as usual.
-        screen.add(CollectionViews.strip(this, collections, () -> {
+        screen.column.addView(Fans.of(this, collections, () -> {
             renderLocal();
             load(false, false);
-        }), 12);
+        }), Fans.bleed(this, 10));
     }
 
     /** "12 things to try." in white, then a quieter second sentence. */
     private TextView lead(String loud, String quiet) {
         android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder(loud + " " + quiet);
         text.setSpan(new android.text.style.ForegroundColorSpan(Sheet.MUTED), loud.length() + 1, text.length(), 0);
-        TextView lead = Sheet.text(this, text, 30, Sheet.TEXT, Sheet.HEAD);
-        lead.setLineSpacing(0, 0.95f);
+        TextView lead = Sheet.text(this, text, 27, Sheet.TEXT, Sheet.HEAD_SEMI);
+        lead.setLineSpacing(0, 1.0f);
         return lead;
     }
 
@@ -619,14 +619,15 @@ public final class MainActivity extends Activity {
     private View section(String title, String more, View.OnClickListener click) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.addView(Sheet.text(this, title, 18, Sheet.TEXT, Sheet.HEAD),
+        row.setMinimumHeight(Sheet.px(this, 32));
+        row.addView(Sheet.text(this, title, 25, Sheet.TEXT, Sheet.HEAD),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         if (more != null) {
             LinearLayout link = new LinearLayout(this);
             link.setGravity(Gravity.CENTER_VERTICAL);
-            link.setPadding(Sheet.px(this, 8), Sheet.px(this, 6), 0, Sheet.px(this, 6));
-            link.addView(Sheet.text(this, more, 13, Sheet.MUTED, Sheet.BODY));
-            link.addView(Icons.view(this, "chevron-right", Sheet.MUTED, 16), new LinearLayout.LayoutParams(Sheet.px(this, 16), Sheet.px(this, 16)));
+            link.setPadding(Sheet.px(this, 12), Sheet.px(this, 8), 0, Sheet.px(this, 8));
+            link.addView(Sheet.text(this, more, 14, Sheet.MUTED, Sheet.BODY));
+            link.addView(Icons.view(this, "chevron-right", Sheet.MUTED, 17), new LinearLayout.LayoutParams(Sheet.px(this, 17), Sheet.px(this, 17)));
             link.setOnClickListener(click);
             row.addView(link);
         }
@@ -655,35 +656,41 @@ public final class MainActivity extends Activity {
     // ── Ask ────────────────────────────────────────────────────────────────
 
     private void ask() {
-        screen.add(Sheet.text(this, "What do you want to find or do?", 34, Sheet.TEXT, Sheet.HEAD), 16);
+        // As in the mockup: the question at the top, the rest held at the bottom, near the thumb.
+        TextView title = Sheet.text(this, "What do you want to find or do?", 36, Sheet.TEXT, Sheet.HEAD_SEMI);
+        title.setLineSpacing(0, 1.0f);
+        screen.add(title, 4);
+        screen.column.addView(new View(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         java.util.List<ChatStore.Summary> chats = new ChatStore(this).chats();
         if (!chats.isEmpty()) {
-            screen.add(section("Carry on", "All chats", v -> startActivity(new Intent(this, ChatsActivity.class))), 30);
-            LinearLayout list = Sheet.column(this, 8);
+            screen.add(section("Carry on", "All chats", v -> startActivity(new Intent(this, ChatsActivity.class))), 24);
             for (int i = 0; i < Math.min(2, chats.size()); i++) {
                 ChatStore.Summary chat = chats.get(i);
-                list.addView(Rows.item(this, "message-circle", chat.title == null || chat.title.isEmpty() ? "A chat" : chat.title,
-                        ChatViews.time(this, chat.at), null,
-                        v -> startActivity(new Intent(this, ChatActivity.class).putExtra(ChatActivity.EXTRA_CHAT, chat.id))));
-                ((View) list.getChildAt(list.getChildCount() - 1)).setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(this, 14), 0, 0));
+                screen.add(ChatViews.past(this, chat,
+                        v -> startActivity(new Intent(this, ChatActivity.class).putExtra(ChatActivity.EXTRA_CHAT, chat.id))), 0);
             }
-            screen.add(list, 12);
         }
-        screen.add(section("Ask something new", null, null), 28);
-        LinearLayout ideas = Sheet.column(this, 8);
+        screen.add(section("Ask something new", null, null), chats.isEmpty() ? 24 : 10);
         String[][] asks = {{"search", "Find the reel I saved about…", ""},
-                {"square-check-big", "Give me three things to try tonight", "Give me three things to try tonight"},
-                {"calendar", "What did I save this week?", "What did I save this week?"}};
+                {"square-check-big", "Give me three things to try tonight", "Give me three things to try tonight"}};
         for (String[] a : asks) {
-            LinearLayout row = Rows.item(this, a[0], a[1], null, null, v -> startActivity(new Intent(this, ChatActivity.class)
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(Sheet.px(this, 15), Sheet.px(this, 13), Sheet.px(this, 15), Sheet.px(this, 13));
+            row.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(this, 13), 0, 0));
+            row.setForeground(Sheet.ripple(this, Sheet.px(this, 13)));
+            row.addView(Icons.view(this, a[0], Sheet.SIGNAL, 22), new LinearLayout.LayoutParams(Sheet.px(this, 22), Sheet.px(this, 22)));
+            TextView words = Sheet.text(this, a[1], 15, Sheet.TEXT, Sheet.BODY);
+            words.setPadding(Sheet.px(this, 13), 0, 0, 0);
+            row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            row.setContentDescription(a[1]);
+            row.setOnClickListener(v -> startActivity(new Intent(this, ChatActivity.class)
                     .putExtra(ChatActivity.EXTRA_NEW, true)
                     .putExtra(a[2].isEmpty() ? ChatActivity.EXTRA_TYPE : ChatActivity.EXTRA_ASK,
                             a[2].isEmpty() ? "Find the reel I saved about " : a[2])));
-            row.setBackground(Sheet.shape(0, Sheet.px(this, 14), Sheet.px(this, 1), Sheet.LINE));
-            ideas.addView(row);
+            screen.add(row, 9);
         }
-        screen.add(ideas, 12);
-        screen.add(ChatViews.askBar(this), 22);
+        screen.add(ChatViews.askBar(this), 17);
         if (KeysActivity.bannerText(KeysActivity.cached(this)) != null) {
             View ai = aiBanner();
             if (ai != null) screen.add(ai, 14);
@@ -781,9 +788,9 @@ public final class MainActivity extends Activity {
         EditText box = new EditText(this);
         box.setHint("Search your saves");
         android.graphics.drawable.Drawable glass = Icons.drawable(this, "search", Sheet.MUTED);
-        glass.setBounds(0, 0, Sheet.px(this, 20), Sheet.px(this, 20));
+        glass.setBounds(0, 0, Sheet.px(this, 22), Sheet.px(this, 22));
         box.setCompoundDrawablesRelative(glass, null, null, null);
-        box.setCompoundDrawablePadding(Sheet.px(this, 10));
+        box.setCompoundDrawablePadding(Sheet.px(this, 11));
         box.setHintTextColor(Sheet.MUTED);
         box.setTextColor(Sheet.TEXT);
         box.setTextSize(15);
@@ -792,7 +799,8 @@ public final class MainActivity extends Activity {
         box.setText(query);
         int pad = Sheet.px(this, 14);
         box.setPadding(pad, Sheet.px(this, 12), pad, Sheet.px(this, 12));
-        box.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(this, 12), Sheet.px(this, 1), Sheet.LINE));
+        box.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(this, 13), 0, 0));   // filled, no edge, as in the mockup
+        box.setMinHeight(Sheet.px(this, 48));
         box.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }

@@ -23,7 +23,7 @@ final class Headers {
         View back = Icons.button(activity, "arrow-left", "Back", v -> activity.finish());
         bar.addView(back, new LinearLayout.LayoutParams(Sheet.px(activity, 44), Sheet.px(activity, 44)));
         if (title != null) {
-            TextView name = Sheet.text(activity, title, 22, Sheet.TEXT, Sheet.HEAD);
+            TextView name = Sheet.text(activity, title, 25, Sheet.TEXT, Sheet.HEAD);
             name.setSingleLine(true);
             name.setEllipsize(android.text.TextUtils.TruncateAt.END);
             name.setPadding(Sheet.px(activity, 6), 0, 0, 0);

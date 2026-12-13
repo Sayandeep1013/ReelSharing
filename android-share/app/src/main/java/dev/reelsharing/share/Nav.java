@@ -27,11 +27,14 @@ final class Nav {
             LinearLayout cell = new LinearLayout(activity);
             cell.setOrientation(LinearLayout.VERTICAL);
             cell.setGravity(Gravity.CENTER);
-            cell.setPadding(0, Sheet.px(activity, 6), 0, Sheet.px(activity, 2));
+            cell.setPadding(0, Sheet.px(activity, 8), 0, Sheet.px(activity, 8));
             cell.setBackground(Sheet.ripple(activity, Sheet.px(activity, 14)));
+            // The tab you are on: a dark pill behind an orange icon, as in the mockup.
             ImageView icon = Icons.view(activity, tab[1], on ? Sheet.SIGNAL : Sheet.MUTED, 22);
-            cell.addView(icon, new LinearLayout.LayoutParams(Sheet.px(activity, 22), Sheet.px(activity, 22)));
-            TextView name = Sheet.text(activity, tab[2], 11, on ? Sheet.TEXT : Sheet.MUTED, on ? Sheet.BOLD : Sheet.BODY);
+            icon.setPadding(Sheet.px(activity, 18), Sheet.px(activity, 4), Sheet.px(activity, 18), Sheet.px(activity, 4));
+            if (on) icon.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 99), 0, 0));
+            cell.addView(icon, new LinearLayout.LayoutParams(Sheet.px(activity, 58), Sheet.px(activity, 30)));
+            TextView name = Sheet.text(activity, tab[2], 12, on ? Sheet.TEXT : Sheet.MUTED, on ? Sheet.BOLD : Sheet.BODY);
             name.setPadding(0, Sheet.px(activity, 3), 0, 0);
             name.setGravity(Gravity.CENTER_HORIZONTAL);
             cell.addView(name);

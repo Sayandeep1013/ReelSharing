@@ -27,7 +27,7 @@ final class TodoRows {
     static View row(Activity activity, Todos.Item item, Runnable changed) {
         String right = Look.right(activity), left = Look.left(activity);
         FrameLayout frame = new FrameLayout(activity);
-        frame.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(activity, 14), 0, 0));
+        frame.setBackground(Sheet.shape(Sheet.LINE, Sheet.px(activity, 13), 0, 0));
         frame.setClipToOutline(true);
 
         LinearLayout under = new LinearLayout(activity);
@@ -41,13 +41,13 @@ final class TodoRows {
 
         LinearLayout top = new LinearLayout(activity);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(Sheet.px(activity, 6), Sheet.px(activity, 8), Sheet.px(activity, 10), Sheet.px(activity, 8));
-        top.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 14), 0, 0));
+        top.setPadding(Sheet.px(activity, 6), Sheet.px(activity, 11), Sheet.px(activity, 14), Sheet.px(activity, 11));
+        top.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 13), 0, 0));
         FrameLayout tick = new FrameLayout(activity);
         View box = new View(activity);
         box.setBackground(Sheet.shape(Color.TRANSPARENT, Sheet.px(activity, 7), Sheet.px(activity, 2), Sheet.MUTED));
-        tick.addView(box, new FrameLayout.LayoutParams(Sheet.px(activity, 24), Sheet.px(activity, 24), Gravity.CENTER));
-        ImageView mark = Icons.view(activity, "check", Sheet.BG, 16);
+        tick.addView(box, new FrameLayout.LayoutParams(Sheet.px(activity, 23), Sheet.px(activity, 23), Gravity.CENTER));
+        ImageView mark = Icons.view(activity, "check", Sheet.BG, 15);
         mark.setVisibility(View.INVISIBLE);
         tick.addView(mark);
         tick.setContentDescription("Finish: " + item.text());
@@ -55,14 +55,14 @@ final class TodoRows {
 
         LinearLayout words = new LinearLayout(activity);
         words.setOrientation(LinearLayout.VERTICAL);
-        words.setPadding(Sheet.px(activity, 4), 0, Sheet.px(activity, 10), 0);
+        words.setPadding(Sheet.px(activity, 8), 0, Sheet.px(activity, 8), 0);
         TextView main = Sheet.text(activity, item.text(), 15, Sheet.TEXT, Sheet.BOLD);
         main.setMaxLines(2);
         main.setEllipsize(TextUtils.TruncateAt.END);
         words.addView(main);
         long remind = Times.parse(item.note.optString("remind_at", null));
         TextView from = Sheet.text(activity, remind >= 0 ? "Reminder " + ReminderViews.when(activity, remind) : Labels.title(item.note),
-                12, remind >= 0 ? Sheet.SIGNAL : Sheet.MUTED, Sheet.BODY);
+                12.5f, remind >= 0 ? Sheet.SIGNAL : Sheet.MUTED, Sheet.BODY);
         from.setSingleLine(true);
         from.setEllipsize(TextUtils.TruncateAt.END);
         words.addView(from);
@@ -167,7 +167,7 @@ final class TodoRows {
         row.setGravity(Gravity.CENTER_VERTICAL | (end ? Gravity.END : Gravity.START));
         String icon = Look.DONE.equals(action) ? "check" : Look.REMIND.equals(action) ? "bell" : Look.OPEN.equals(action) ? "play" : "x";
         int color = Look.DONE.equals(action) ? Sheet.SIGNAL : Sheet.TEXT;
-        TextView words = Sheet.text(activity, action, 13, color, Sheet.BOLD);
+        TextView words = Sheet.text(activity, action, 14, color, Sheet.BOLD);
         ImageView glyph = Icons.view(activity, icon, color, 18);
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(Sheet.px(activity, 18), Sheet.px(activity, 18));
         if (end) {
@@ -190,7 +190,7 @@ final class TodoRows {
         cover.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         String url = Labels.cover(item.note);
         if (url != null) Images.load(cover, url, Sheet.px(activity, 48));
-        cover.setLayoutParams(new LinearLayout.LayoutParams(Sheet.px(activity, 38), Sheet.px(activity, 52)));
+        cover.setLayoutParams(new LinearLayout.LayoutParams(Sheet.px(activity, 36), Sheet.px(activity, 48)));
         return cover;
     }
 }

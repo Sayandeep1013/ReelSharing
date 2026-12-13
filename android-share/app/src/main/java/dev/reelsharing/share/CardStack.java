@@ -49,13 +49,16 @@ final class CardStack {
         CardStack stack = new CardStack(activity, changed);
         stack.load(notes);
         if (stack.saves.isEmpty()) return null;
-        LinearLayout box = Sheet.column(activity, 14);
+        LinearLayout box = Sheet.column(activity, 18);
         box.setClipChildren(false);
-        int width = activity.getResources().getDisplayMetrics().widthPixels - Sheet.px(activity, 40);
-        int height = Math.min(Math.round(width * 1.12f), Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.52f));
-        stack.deck.setPadding(0, Sheet.px(activity, 26), 0, 0);
+        // As in the mockup: cards 22 dp in from each side, 384 tall on a 392-wide phone,
+        // and 46 dp of room above for the cards behind, which sit higher.
+        int width = activity.getResources().getDisplayMetrics().widthPixels - Sheet.px(activity, 40 + 44);
+        int height = Math.min(Math.round(width * 1.247f), Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.5f));
+        int room = Sheet.px(activity, 46);
+        stack.deck.setPadding(Sheet.px(activity, 22), room, Sheet.px(activity, 22), 0);
         stack.cardHeight = height;
-        box.addView(stack.deck, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height + Sheet.px(activity, 26)));
+        box.addView(stack.deck, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height + room));
         box.addView(stack.buttons());
         stack.draw();
         return box;
@@ -79,34 +82,41 @@ final class CardStack {
 
     private View buttons() {
         LinearLayout row = new LinearLayout(activity);
-        row.addView(button("x", "Not now", false, v -> fling(-1, 0)), weight());
-        row.addView(button("bell", "Remind me", false, v -> fling(0, -1)), weight());
-        row.addView(button("check", "Done", true, v -> fling(1, 0)), weight());
-        row.addView(button("shuffle", "Shuffle", false, v -> shuffle()), weight());
+        row.setGravity(Gravity.CENTER_HORIZONTAL);
+        row.addView(button("x", "Not now", false, v -> fling(-1, 0)), weight(false));
+        row.addView(button("bell", "Remind me", false, v -> fling(0, -1)), weight(true));
+        row.addView(button("check", "Done", true, v -> fling(1, 0)), weight(true));
+        row.addView(button("shuffle", "Shuffle", false, v -> shuffle()), weight(true));
         return row;
     }
 
-    private LinearLayout.LayoutParams weight() {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        p.leftMargin = Sheet.px(activity, 3);
-        p.rightMargin = Sheet.px(activity, 3);
+    private LinearLayout.LayoutParams weight(boolean gap) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(Sheet.px(activity, 72), ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (gap) p.leftMargin = Sheet.px(activity, 14);
         return p;
     }
 
     private View button(String icon, String name, boolean main, View.OnClickListener click) {
+        // A 54 dp circle with the icon, the name small and grey under it; Done is the orange one.
         LinearLayout b = new LinearLayout(activity);
         b.setOrientation(LinearLayout.VERTICAL);
-        b.setGravity(Gravity.CENTER);
-        b.setPadding(0, Sheet.px(activity, 10), 0, Sheet.px(activity, 10));
-        b.setBackground(main ? Sheet.shape(Sheet.SIGNAL, Sheet.px(activity, 14), 0, 0)
-                : Sheet.shape(Sheet.RAISED, Sheet.px(activity, 14), 0, 0));
-        b.setForeground(Sheet.ripple(activity, Sheet.px(activity, 14)));
-        int color = main ? Sheet.BG : Sheet.TEXT;
-        b.addView(Icons.view(activity, icon, color, 20), new LinearLayout.LayoutParams(Sheet.px(activity, 20), Sheet.px(activity, 20)));
-        TextView words = Sheet.text(activity, name, 12, color, main ? Sheet.BOLD : Sheet.BODY);
-        words.setPadding(0, Sheet.px(activity, 4), 0, 0);
+        b.setGravity(Gravity.CENTER_HORIZONTAL);
+        FrameLayout circle = new FrameLayout(activity);
+        circle.setBackground(Sheet.shape(main ? Sheet.SIGNAL : Sheet.RAISED, Sheet.px(activity, 27), 0, 0));
+        circle.setForeground(Sheet.ripple(activity, Sheet.px(activity, 27)));
+        circle.addView(Icons.view(activity, icon, main ? Sheet.BG : Sheet.TEXT, 22));
+        b.addView(circle, new LinearLayout.LayoutParams(Sheet.px(activity, 54), Sheet.px(activity, 54)));
+        TextView words = Sheet.text(activity, name, 12, Sheet.MUTED, Sheet.BODY);
+        words.setPadding(0, Sheet.px(activity, 6), 0, 0);
         words.setGravity(Gravity.CENTER_HORIZONTAL);
+        words.setSingleLine(true);
         b.addView(words);
+        b.setOnTouchListener((v, e) -> {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_DOWN) circle.animate().scaleX(0.9f).scaleY(0.9f).setDuration(150).start();
+            else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) circle.animate().scaleX(1f).scaleY(1f).setDuration(150).start();
+            return false;
+        });
         b.setContentDescription(name);
         b.setOnClickListener(v -> { if (!busy) click.onClick(v); });
         return b;
@@ -128,7 +138,7 @@ final class CardStack {
     /** z = 0 on top; behind it each card sits a little higher and smaller, tilted. */
     private void pose(View card, float z) {
         // Scaling shrinks towards the middle, so lift each card by that too: its top edge shows above the one in front.
-        card.setTranslationY(-z * (Sheet.px(activity, 12) + cardHeight * 0.03f));
+        card.setTranslationY(-z * Sheet.px(activity, 26));
         card.setScaleX(1 - z * 0.06f);
         card.setScaleY(1 - z * 0.06f);
         card.setRotation(z <= 0 ? 0 : z > 1 ? 1.4f : -1.2f * z);
@@ -138,7 +148,8 @@ final class CardStack {
 
     private View card(JSONObject note, boolean top) {
         FrameLayout card = new FrameLayout(activity);
-        card.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 22), Sheet.px(activity, 1), Sheet.LINE));
+        card.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 18), 0, 0));
+        card.setForeground(Sheet.shape(0, Sheet.px(activity, 18), Sheet.px(activity, 1), Sheet.LINE));
         card.setClipToOutline(true);
         card.setElevation(Sheet.px(activity, top ? 6 : 2));
         ImageView cover = new ImageView(activity);
@@ -148,26 +159,30 @@ final class CardStack {
         if (url != null) Images.load(cover, url, activity.getResources().getDisplayMetrics().widthPixels);
         card.addView(cover, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         View shade = new View(activity);
-        shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0x000E0E0C, 0xE60E0E0C}));
-        card.addView(shade, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Sheet.px(activity, 200), Gravity.BOTTOM));
+        shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x000E0E0C, 0xE00E0E0C, 0xFF0E0E0C}));
+        card.addView(shade, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Sheet.px(activity, 190), Gravity.BOTTOM));
 
-        LinearLayout words = Sheet.column(activity, 4);
-        words.setPadding(Sheet.px(activity, 18), 0, Sheet.px(activity, 18), Sheet.px(activity, 18));
-        TextView title = Sheet.text(activity, Labels.title(note), 26, Sheet.TEXT, Sheet.HEAD);
+        LinearLayout words = Sheet.column(activity, 6);
+        words.setPadding(Sheet.px(activity, 18), 0, Sheet.px(activity, 18), Sheet.px(activity, 17));
+        TextView title = Sheet.text(activity, Labels.title(note), 27, Sheet.TEXT, Sheet.HEAD);
         title.setMaxLines(3);
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setLineSpacing(0, 0.95f);
         words.addView(title);
         boolean fresh = "new".equals(note.optString("user_state", "new"));
-        int open = Labels.openActions(note);
-        String sub = (fresh ? "Never opened. " : "") + (open > 0 ? open + (open == 1 ? " to-do" : " to-dos") : "Nothing to do in it");
-        words.addView(Sheet.text(activity, sub, 13, fresh ? Sheet.SIGNAL : Sheet.MUTED, Sheet.BODY));
+        String sub = (fresh ? "Never opened. " : "") + Times.saved(note);
+        sub = sub.trim();
+        if (sub.isEmpty()) sub = "Saved";
+        words.addView(Sheet.text(activity, sub, 13, 0xFFC9C5BB, Sheet.BODY));
         card.addView(words, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
 
         if (top) {
-            card.addView(stamp("check", "Done", Sheet.SIGNAL), stampAt(Gravity.TOP | Gravity.START));
-            card.addView(stamp("x", "Not now", Sheet.TEXT), stampAt(Gravity.TOP | Gravity.END));
-            card.addView(stamp("bell", "Remind me", Sheet.TEXT), stampAt(Gravity.CENTER));
+            card.addView(stamp("check", "Done", Sheet.SIGNAL), stampAt(Gravity.TOP | Gravity.START, 16, 18));
+            card.addView(stamp("x", "Not now", Sheet.TEXT), stampAt(Gravity.TOP | Gravity.END, 16, 18));
+            FrameLayout.LayoutParams up = stampAt(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0);
+            up.bottomMargin = Sheet.px(activity, 150);
+            card.addView(stamp("bell", "Remind me", Sheet.TEXT), up);
             card.setContentDescription(Labels.title(note) + ". " + sub + ". Swipe right: done. Left: not now. Up: remind me.");
             card.setFocusable(true);
         } else {
@@ -176,21 +191,21 @@ final class CardStack {
         return card;
     }
 
-    private FrameLayout.LayoutParams stampAt(int gravity) {
+    private FrameLayout.LayoutParams stampAt(int gravity, int sideDp, int topDp) {
         FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, gravity);
-        int m = Sheet.px(activity, 18);
-        p.setMargins(m, m, m, m);
+        p.setMargins(Sheet.px(activity, sideDp), Sheet.px(activity, topDp), Sheet.px(activity, sideDp), 0);
         return p;
     }
 
     private View stamp(String icon, String words, int color) {
         LinearLayout s = new LinearLayout(activity);
         s.setGravity(Gravity.CENTER_VERTICAL);
-        s.setPadding(Sheet.px(activity, 10), Sheet.px(activity, 6), Sheet.px(activity, 12), Sheet.px(activity, 6));
-        s.setBackground(Sheet.shape(0xCC0E0E0C, Sheet.px(activity, 10), Sheet.px(activity, 2), color));
-        s.addView(Icons.view(activity, icon, color, 18), new LinearLayout.LayoutParams(Sheet.px(activity, 18), Sheet.px(activity, 18)));
-        TextView t = Sheet.text(activity, words, 16, color, Sheet.HEAD);
-        t.setPadding(Sheet.px(activity, 6), 0, 0, 0);
+        // Filled tags, as in the mockup: Done on orange, the others on off-white, dark words.
+        s.setPadding(Sheet.px(activity, 10), Sheet.px(activity, 8), Sheet.px(activity, 13), Sheet.px(activity, 8));
+        s.setBackground(Sheet.shape(color, Sheet.px(activity, 10), 0, 0));
+        s.addView(Icons.view(activity, icon, Sheet.BG, 18), new LinearLayout.LayoutParams(Sheet.px(activity, 18), Sheet.px(activity, 18)));
+        TextView t = Sheet.text(activity, words, 15, Sheet.BG, Sheet.BOLD);
+        t.setPadding(Sheet.px(activity, 8), 0, 0, 0);
         s.addView(t);
         s.setAlpha(0f);
         s.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);

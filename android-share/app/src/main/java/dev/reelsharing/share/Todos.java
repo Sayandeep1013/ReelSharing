@@ -60,7 +60,7 @@ final class Todos {
             JSONObject note = notes.optJSONObject(i);
             if (note != null && Recap.isOpen(note) && Times.parse(note.optString("remind_at", null)) >= 0) out.add(note);
         }
-        out.sort((a, b) -> Long.compare(Times.parse(a.optString("remind_at", null)), Times.parse(b.optString("remind_at", null))));
+        java.util.Collections.sort(out, (a, b) -> Long.compare(Times.parse(a.optString("remind_at", null)), Times.parse(b.optString("remind_at", null))));
         return out;
     }
 }

@@ -60,7 +60,7 @@ final class ChatViews {
         bar.addView(send, new LinearLayout.LayoutParams(Sheet.px(activity, 42), Sheet.px(activity, 42)));
         bar.setContentDescription("Ask your saves");
         bar.setOnClickListener(v -> activity.startActivity(new Intent(activity, ChatActivity.class)));
-        return bar;
+        return Motion.press(bar, 0.97f);
     }
 
     /** A chat in a list: its question, the start of the answer, and the cover of the save it was about. */

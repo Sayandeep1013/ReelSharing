@@ -1,9 +1,11 @@
 package dev.reelsharing.share;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -49,9 +51,41 @@ final class Snack {
         bar.setTranslationY(Sheet.px(activity, 16));
         content.addView(bar, params);
         bar.animate().alpha(1f).translationY(0).setDuration(320).setInterpolator(Motion.SPRING).start();
+        swipeAway(bar);
         current = bar;
         hide = Snack::dismiss;
         MAIN.postDelayed(hide, undo == null ? 2500 : 5000);
+    }
+
+    /** Flick the bar sideways to send it off early; a short drag springs it back. */
+    @SuppressLint("ClickableViewAccessibility")
+    private static void swipeAway(View bar) {
+        float[] start = new float[1];
+        bar.setOnTouchListener((v, e) -> {
+            float dx = e.getRawX() - start[0];
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    start[0] = e.getRawX();
+                    if (hide != null) MAIN.removeCallbacks(hide);   // hold it while it's being touched
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    v.setTranslationX(dx);
+                    v.setAlpha(1f - Math.min(1f, Math.abs(dx) / v.getWidth()));
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (Math.abs(dx) > v.getWidth() / 3f) {
+                        v.animate().translationX(Math.signum(dx) * v.getWidth()).alpha(0f).setDuration(150)
+                                .withEndAction(() -> { if (current == v) dismiss(); }).start();
+                    } else {
+                        v.animate().translationX(0).alpha(1f).setDuration(300).setInterpolator(Motion.SPRING).start();
+                        if (hide != null) MAIN.postDelayed(hide, 2500);
+                    }
+                    return true;
+                default:
+                    return true;
+            }
+        });
     }
 
     static void dismiss() {

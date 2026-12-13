@@ -79,6 +79,17 @@ public final class MainActivity extends Activity {
         client = new ReelClient(getApplicationContext());
         navSlot = new FrameLayout(this);
         screen = new Screen(this, null, navSlot);
+        // Swipe sideways between Home, Saves and Ask; the page follows your finger.
+        screen.pager(new Gestures.Pager() {
+            @Override public boolean can(int dir) {
+                int at = TABS.indexOf(tab) + dir;
+                return notes != null && recap != null && selected == null && at >= 0 && at < TABS.size();
+            }
+
+            @Override public void go(int dir) {
+                open(TABS.get(TABS.indexOf(tab) + dir));
+            }
+        });
         tab = startTab(getIntent().getStringExtra(Nav.EXTRA_TAB));
         if (state != null) {
             filter = state.getString("filter", "all");
@@ -527,14 +538,25 @@ public final class MainActivity extends Activity {
     }
 
     /** Home, Saves or Ask; You is its own screen (Nav). */
+    /** The tabs you can swipe between, in the order of the bar. */
+    private static final java.util.List<String> TABS = java.util.Arrays.asList(Nav.HOME, Nav.SAVES, Nav.ASK);
+
     void show(String which) {
         if (Nav.YOU.equals(which)) { Nav.go(this, which); return; }
         if (notes == null || recap == null) { tab = which; return; }
+        int dir = Integer.signum(TABS.indexOf(which) - TABS.indexOf(tab));
+        open(which);
+        screen.slideIn(dir);   // from the side the tab sits on, as if you'd swiped
+    }
+
+    /** Draw {@code which} from the top, without any motion of the page itself. */
+    private void open(String which) {
+        boolean changed = !which.equals(tab);
         tab = which;
         selected = null;
         screen.scroll.scrollTo(0, 0);
         render();
-        Motion.enter(screen.column);
+        if (changed && Nav.ASK.equals(which)) Motion.cascade(screen.column);   // Ask lays itself in, one piece after another
     }
 
     private String startTab(String asked) {
@@ -585,7 +607,7 @@ public final class MainActivity extends Activity {
         }
         screen.add(lead(open.isEmpty() ? "Nothing left to try." : open.size() + (open.size() == 1 ? " thing to try." : " things to try."),
                 unopened == 0 ? "Every save opened." : (unopened == 1 ? "One save" : unopened + " saves") + " never opened."), 4);
-        View pile = CardStack.of(this, notes, this::redrawNow);
+        View pile = Gestures.keepOff(CardStack.of(this, notes, this::redrawNow));   // its cards own sideways drags
         if (pile != null) screen.add(pile, 16);
         addDue(recap.optJSONArray("due_reminders"));
         if (!open.isEmpty()) {
@@ -685,6 +707,7 @@ public final class MainActivity extends Activity {
             words.setPadding(Sheet.px(this, 13), 0, 0, 0);
             row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             row.setContentDescription(a[1]);
+            Motion.pressRow(row);
             row.setOnClickListener(v -> startActivity(new Intent(this, ChatActivity.class)
                     .putExtra(ChatActivity.EXTRA_NEW, true)
                     .putExtra(a[2].isEmpty() ? ChatActivity.EXTRA_TYPE : ChatActivity.EXTRA_ASK,

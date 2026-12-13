@@ -40,13 +40,16 @@ final class Sheet {
     static final int LINE = 0xFF34322D;
     static final int TEXT = 0xFFF2EFE8;
     static final int MUTED = 0xFF8E8A80;
-    static final int SIGNAL = 0xFFFF5A1F;
+    /** The one colour for what you can act on. The user picks it in Settings (Look.java); orange by default. */
+    static int SIGNAL = 0xFFFF5A1F;
 
     static final int PRIMARY = 0;
     static final int SECONDARY = 1;
     static final int LINK = 2;
 
-    static final Typeface HEAD = Typeface.create("sans-serif-condensed", Typeface.BOLD);
+    /** Headlines: Sofia Sans Extra Condensed, bundled, because phones swap "sans-serif-condensed" for their own font. */
+    static Typeface HEAD = Typeface.create("sans-serif-condensed", Typeface.BOLD);
+    static Typeface HEAD_SEMI = HEAD;
     static final Typeface BOLD = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     static final Typeface BODY = Typeface.create("sans-serif", Typeface.NORMAL);
     static final Typeface MONO = Typeface.MONOSPACE;
@@ -116,6 +119,11 @@ final class Sheet {
                         primary ? 0 : px(context, 1), LINE), null));
         button.setOnClickListener(click);
         return button;
+    }
+
+    /** A press shows as a soft light patch, clipped to these corners. */
+    static RippleDrawable ripple(Context context, int radiusPx) {
+        return new RippleDrawable(ColorStateList.valueOf(0x22F2EFE8), null, shape(0xFF000000, radiusPx, 0, 0));
     }
 
     static LinearLayout.LayoutParams wide(Context context, int topDp) {

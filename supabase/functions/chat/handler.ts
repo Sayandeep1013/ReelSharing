@@ -1,9 +1,9 @@
 // Requests from the app. The user is whoever the login says, never who the request says.
 import { SONNET, GROUPS, mention, type Route, route } from "./models.ts";
 import { cleanSettings, MAX_LIMIT, PURPOSES } from "./settings.ts";
-import { MAX_MEMORIES, type Message, type Store } from "./store.ts";
+import { type ChatOp, MAX_MEMORIES, type Message, type Store } from "./store.ts";
 import { NoModel, Router } from "./router.ts";
-import { answer, type Event } from "./agent.ts";
+import { type Answered, answer, type Event } from "./agent.ts";
 import type { CallModel } from "./types.ts";
 import type { PendingOp } from "./tools.ts";
 import type { Embed } from "./search.ts";
@@ -32,6 +32,7 @@ export async function handle(body: Body, d: Deps): Promise<Response> {
   switch (body.action) {
     case "ask": return await ask(body, d);
     case "chats": return json({ chats: await store.chats() });
+    case "sync": return await sync(body, store);
     case "messages": return id ? json({ messages: await store.messages(id) }) : fail(400, "bad", "id is required");
     case "delete_chat":
       if (!id) return fail(400, "bad", "id is required");
@@ -92,6 +93,48 @@ async function prepare(d: Deps): Promise<Response> {
   return json({ left: Math.max(0, rows.length - BATCH) });
 }
 
+const SYNC_PAGE = 200;
+
+/** The device's renames, pins and deletes, then everything after its cursor (docs/ai-chat.md, "Chats on every device"). */
+async function sync(body: Body, store: Store): Promise<Response> {
+  const ops = (Array.isArray(body.ops) ? body.ops : []).slice(0, 100) as Partial<ChatOp>[];
+  for (const op of ops) {
+    if (!op || typeof op !== "object" || !isUuid(op.chat_id)) continue;
+    if (op.type === "rename") {
+      const title = clip(oneLine(op.title), 120);
+      if (title) await store.renameChat(op.chat_id, title);
+    } else if (op.type === "pin") await store.pinChat(op.chat_id, op.pinned === true);
+    else if (op.type === "delete") await store.deleteChat(op.chat_id);
+  }
+  return json(await store.changes(typeof body.since === "string" ? body.since : null, SYNC_PAGE));
+}
+
+const NEXT: Record<string, [string, string]> = {
+  remind: ["Remind me about it tomorrow at 9", "इसके बारे में कल सुबह 9 बजे याद दिलाना"],
+  try: ["What can I try from it?", "मैं इससे क्या आज़मा सकता हूँ?"],
+  like: ["Anything else like it?", "इसके जैसा और कुछ?"],
+  first: ["Which one should I open first?", "पहले कौन सा खोलूँ?"],
+  collect: ["Put these in one collection", "इन्हें एक कलेक्शन में रखो"],
+  todos: ["What's still open on my to-dos?", "मेरे कौन से काम बाकी हैं?"],
+  week: ["What did I save this week?", "इस हफ़्ते मैंने क्या सेव किया?"],
+};
+
+/**
+ * Up to three questions to ask next, from what the answer was about. Made by rules, not a model:
+ * free, instant, and never about something that isn't there.
+ */
+export function nextQuestions(asked: string, result: Answered): string[] {
+  const hindi = /[\u0900-\u097F]/.test(asked);
+  const saves = (result.data.saves as unknown[] | undefined)?.length ?? 0;
+  const did = new Set(((result.data.actions as { type: string }[] | undefined) ?? []).map((a) => a.type));
+  const keys = saves === 1
+    ? [...(did.has("action_add") ? [] : ["try"]), "like", ...(did.has("remind") ? ["todos"] : ["remind"])]
+    : saves > 1 ? ["first", ...(did.has("collection_add") ? [] : ["collect"]), "todos"]
+    : did.size ? ["todos"] : ["todos", "week"];
+  const same = (a: string) => a.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "") === asked.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  return keys.map((k) => NEXT[k][hindi ? 1 : 0]).filter((q) => !same(q)).slice(0, 3);
+}
+
 function pendingOps(raw: unknown): PendingOp[] {
   if (!Array.isArray(raw)) return [];
   return raw.slice(0, 200).flatMap((op) => {
@@ -123,7 +166,7 @@ async function ask(body: Body, d: Deps): Promise<Response> {
   }
   if (await store.questionsToday() >= MAX_PER_DAY) return fail(429, "daily", "That's a lot of questions for one day. Try again tomorrow.");
 
-  const history = await store.messages(chatId, 12);
+  const history = await store.messages(chatId, 40); // older ones are carried as a short list
   const noteId = isUuid(body.note_id) ? body.note_id : null;
   if (!await store.addQuestion(chatId, id, typed, noteId ? { note_id: noteId } : {})) return fail(409, "busy", "Still working on it.");
 
@@ -143,7 +186,7 @@ async function ask(body: Body, d: Deps): Promise<Response> {
         },
         router, settings, send,
       );
-      const message = await store.addAnswer(chatId, id, result.text, result.data);
+      const message = await store.addAnswer(chatId, id, result.text, { ...result.data, next: nextQuestions(asked.text, result) });
       send({ type: "done", message });
     } catch (e) {
       await store.dropQuestion(chatId, id).catch((x) => console.error("chat: couldn't take the question back", x));

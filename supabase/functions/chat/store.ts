@@ -48,6 +48,24 @@ export interface Memory {
   expires_on: string | null;
 }
 
+/** What another device changed: rename, pin or delete. Each has its own id; doing one twice changes nothing. */
+export interface ChatOp {
+  id: string;
+  type: "rename" | "pin" | "delete";
+  chat_id: string;
+  title?: string;
+  pinned?: boolean;
+}
+
+export interface Changes {
+  chats: Row[];
+  messages: Message[];
+  cursor: string;
+  more: boolean;
+}
+
+const ZERO = "00000000-0000-0000-0000-000000000000";
+
 export interface Message {
   id: string;
   chat_id: string;
@@ -257,8 +275,8 @@ export class Store implements RouterStore {
   // ---- chats ----
 
   async chats(): Promise<Row[]> {
-    return await this.get(this.db.from("chats").select("id, title, created_at, updated_at").eq("user_id", this.user)
-      .order("updated_at", { ascending: false }).limit(100)) ?? [];
+    return await this.get(this.db.from("chats").select("id, title, pinned, created_at, updated_at").eq("user_id", this.user)
+      .is("deleted_at", null).order("updated_at", { ascending: false }).limit(100)) ?? [];
   }
 
   async messages(chatId: string, limit = 100): Promise<Message[]> {
@@ -283,8 +301,10 @@ export class Store implements RouterStore {
   async addQuestion(chatId: string, id: string, text: string, data: Row): Promise<boolean> {
     const { error } = await this.db.from("chats").insert({ id: chatId, user_id: this.user, title: text.slice(0, 80) });
     if (error && error.code !== "23505") throw new Error(`database: ${error.message}`);
-    const mine = await this.get(this.db.from("chats").select("id").eq("id", chatId).eq("user_id", this.user).maybeSingle());
+    const mine = await this.get(this.db.from("chats").select("id, deleted_at").eq("id", chatId).eq("user_id", this.user).maybeSingle());
     if (!mine) return false;
+    // Deleted on another device while this one was offline: asking in it brings it back.
+    if (mine.deleted_at) await this.get(this.db.from("chats").update({ deleted_at: null, title: text.slice(0, 80) }).eq("id", chatId).eq("user_id", this.user));
     const added = await this.db.from("chat_messages").insert({ id, chat_id: chatId, user_id: this.user, role: "user", text, data });
     if (added.error?.code === "23505") return false;
     if (added.error) throw new Error(`database: ${added.error.message}`);
@@ -304,15 +324,68 @@ export class Store implements RouterStore {
     return row;
   }
 
-  /** A question that got no answer is taken back, so trying again isn't "sent twice". */
-  async dropQuestion(chatId: string, id: string): Promise<void> {
+  /**
+   * A question that got no answer is taken back, so trying again isn't "sent twice". The chat stays:
+   * the phone still shows the question, and lists only chats with messages.
+   */
+  async dropQuestion(_chatId: string, id: string): Promise<void> {
     await this.get(this.db.from("chat_messages").delete().eq("user_id", this.user).eq("id", id));
-    const left = await this.get(this.db.from("chat_messages").select("id").eq("user_id", this.user).eq("chat_id", chatId).limit(1));
-    if (!left?.length) await this.deleteChat(chatId);
   }
 
+  /** Empties the chat and keeps a marker, so the user's other devices drop it too. null: every chat. */
   async deleteChat(id: string | null): Promise<void> {
-    const query = this.db.from("chats").delete().eq("user_id", this.user);
-    await this.get(id ? query.eq("id", id) : query);
+    const gone = { deleted_at: new Date().toISOString(), title: "", pinned: false };
+    const chats = this.db.from("chats").update(gone).eq("user_id", this.user).is("deleted_at", null);
+    await this.get(id ? chats.eq("id", id) : chats);
+    const messages = this.db.from("chat_messages").delete().eq("user_id", this.user);
+    await this.get(id ? messages.eq("chat_id", id) : messages);
+  }
+
+  async renameChat(id: string, title: string): Promise<void> {
+    await this.get(this.db.from("chats").update({ title }).eq("user_id", this.user).eq("id", id).is("deleted_at", null));
+  }
+
+  async pinChat(id: string, pinned: boolean): Promise<void> {
+    await this.get(this.db.from("chats").update({ pinned }).eq("user_id", this.user).eq("id", id).is("deleted_at", null));
+  }
+
+  /** Everything after the cursor, oldest first. A cursor is opaque to devices: "xid:id". */
+  async changes(cursor: string | null, limit: number): Promise<Changes> {
+    const [xid, id] = /^\d+:[0-9a-f-]{36}$/.test(cursor ?? "") ? cursor!.split(":") : ["0", ZERO];
+    const feed = await this.get(this.db.rpc("chat_changes", { p_user_id: this.user, p_xid: xid, p_id: id, p_limit: limit }));
+    const rows: Row[] = feed.rows ?? [];
+    const more = rows.length > limit;
+    const kept = rows.slice(0, limit);
+    const last = kept.at(-1);
+    // Past the end: start the next time from what had settled, never from before the cursor.
+    const next = more && last ? `${last.xid}:${last.id}` : BigInt(feed.horizon) > BigInt(xid) ? `${feed.horizon}:${ZERO}` : `${xid}:${id}`;
+    return {
+      chats: kept.filter((r) => r.kind === "chat").map((r) => r.row),
+      messages: kept.filter((r) => r.kind === "message").map((r) => r.row),
+      cursor: next,
+      more,
+    };
+  }
+
+  /** Questions and answers in earlier chats that mention these words, newest first, each with its other half. */
+  async searchChats(terms: string[], limit: number): Promise<{ title: string; created_at: string; question: string; answer: string }[]> {
+    const safe = terms.map((t) => t.replace(/[^\p{L}\p{N}]/gu, "")).filter((t) => t.length > 1).slice(0, 4);
+    if (!safe.length) return [];
+    const rows = await this.get(this.db.from("chat_messages").select("id, chat_id, role, reply_to, text, data, created_at, chats!inner(title, deleted_at)")
+      .eq("user_id", this.user).is("chats.deleted_at", null).or(safe.map((t) => `text.ilike.%${t}%`).join(","))
+      .order("created_at", { ascending: false }).limit(limit));
+    const found: Row[] = rows ?? [];
+    const questionIds = [...new Set(found.map((r) => r.role === "user" ? r.id : r.reply_to).filter(Boolean))];
+    if (!questionIds.length) return [];
+    const [questions, answers] = await Promise.all([
+      this.get(this.db.from("chat_messages").select("id, text").eq("user_id", this.user).in("id", questionIds)),
+      this.get(this.db.from("chat_messages").select("reply_to, text").eq("user_id", this.user).in("reply_to", questionIds)),
+    ]);
+    const asked = new Map<string, string>((questions ?? []).map((r: Row) => [r.id, r.text]));
+    const said = new Map<string, string>((answers ?? []).map((r: Row) => [r.reply_to, r.text]));
+    return questionIds.map((id) => {
+      const first = found.find((r) => (r.role === "user" ? r.id : r.reply_to) === id)!;
+      return { title: first.chats?.title ?? "", created_at: first.created_at, question: asked.get(id) ?? "", answer: said.get(id) ?? "" };
+    });
   }
 }

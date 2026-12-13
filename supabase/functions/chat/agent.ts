@@ -18,7 +18,8 @@ export const SYSTEM = `You are the assistant in ReelSharing, an app where one pe
 
 Finding
 - Each question comes with likely matches. Titles and summaries are not enough for details: read_save before saying what a reel says or shows.
-- "The reel" or "it" means the open save, else the save the last answer was about, else the best match. Say its title so they can tell if it's the wrong one.
+- "The reel" or "it" means the open save, else the save the last answer was about, else the best match. Say its title so they can tell if it's the wrong one. "The other one", "the second one" and "those" can mean saves talked about earlier in the chat.
+- For what was said in an earlier chat, use find_in_chats.
 - For "all", "list every" or "across my reels", use collect_facts and say how many saves it covers. Add nothing that isn't in the results. If one of those saves has nothing that fits, name it and say so.
 - Name a person only if the text on screen, the speech or the caption names them. If it doesn't, say the names aren't shown. Never recognise anyone by looks. Call people "they" unless the save says otherwise.
 
@@ -157,14 +158,50 @@ interface Opening {
   lastIds: string[]; // the saves the last answer was about
 }
 
+const KEPT_TURNS = 4; // the fewest messages any model gets in full (historyFor)
+const EARLIER_CHARS = 900;
+
+/** The saves this chat has been about, the latest first. */
+export function chatFocus(history: Message[], max = 7): string[] {
+  const ids: string[] = [];
+  for (const m of [...history].reverse()) {
+    if (m.role !== "assistant") continue;
+    for (const s of (m.data.saves as { id: string }[] | undefined) ?? []) if (s?.id && !ids.includes(s.id)) ids.push(s.id);
+  }
+  return ids.slice(0, max);
+}
+
+/**
+ * Messages older than the ones every model gets in full, as a short list: each question with the
+ * start of its answer. Quoted, never summarised by a model, so nothing is made up or lost to a reel.
+ */
+export function earlierTurns(history: Message[]): string {
+  const older = history.slice(0, Math.max(0, history.length - KEPT_TURNS));
+  const lines: string[] = [];
+  for (let i = 0; i < older.length; i++) {
+    const m = older[i];
+    if (m.role !== "user") continue;
+    const reply = older[i + 1]?.role === "assistant" ? older[i + 1] : null;
+    const titles = ((reply?.data.saves as { title: string }[] | undefined) ?? []).slice(0, 2).map((s) => `"${clip(oneLine(s.title), 50)}"`);
+    const said = reply ? clip(oneLine(reply.text.replace(/ ?\[\d+(?:, \d+)*\]/g, "").replace(/ ?\[S\d+\]/g, "")), 160) : "(no answer)";
+    lines.push(`- Asked "${clip(oneLine(m.text), 120)}". Answer: ${said}${titles.length ? ` (about ${titles.join(", ")})` : ""}`);
+  }
+  // The latest are worth most: drop from the start until it fits.
+  while (lines.length && lines.join("\n").length > EARLIER_CHARS) lines.shift();
+  return lines.length ? "Earlier in this chat, oldest first:\n" + lines.join("\n") : "";
+}
+
 async function opening(q: Question, box: Toolbox, settingsNote: string): Promise<Opening> {
   const { store, zone, now, memories } = box.c;
   const lastIds = [...q.history].reverse().find((m) => m.role === "assistant")?.data.saves as { id: string }[] | undefined;
-  const [topics, collections, open, last, { found, ranks }, total] = await Promise.all([
+  const firstThree = (lastIds ?? []).slice(0, 3).map((s) => s.id);
+  const before = chatFocus(q.history).filter((id) => !firstThree.includes(id)).slice(0, 4);
+  const [topics, collections, open, last, talked, { found, ranks }, total] = await Promise.all([
     store.topics(),
     store.collections(),
     q.noteId ? box.loadSaves([q.noteId]) : [],
-    lastIds?.length ? box.loadSaves(lastIds.slice(0, 3).map((s) => s.id)) : [],
+    firstThree.length ? box.loadSaves(firstThree) : [],
+    before.length ? box.loadSaves(before) : [],
     findRanked(q.text, 8, box.c).then(async ({ ids, ranks }) => ({ found: await box.loadSaves(ids), ranks })),
     store.count(),
   ]);
@@ -174,7 +211,10 @@ async function opening(q: Question, box: Toolbox, settingsNote: string): Promise
   if (topics.length) lines.push("Topics: " + topics.slice(0, 25).map((t) => `${t.name} (${t.saves})`).join(", "));
   if (collections.length) lines.push("Collections: " + collections.slice(0, 25).map((c) => c.name).join(", "));
   if (open.length) lines.push("Open save: " + box.line(open[0]));
+  const earlier = earlierTurns(q.history);
+  if (earlier) lines.push(earlier);
   if (last.length) lines.push("The last answer was about: " + last.map((s) => box.line(s, 0)).join("; "));
+  if (talked.length) lines.push("Talked about before that: " + talked.map((s) => box.line(s, 0)).join("; "));
   const others = found.filter((s) => s.id !== open[0]?.id);
   const matches = others.slice(0, open.length ? 3 : 6);
   if (matches.length) lines.push("Likely matches:", ...matches.map((s) => box.line(s, 110)));
@@ -188,6 +228,7 @@ function statusFor(name: string, args: Record<string, unknown>, box: Toolbox): s
   const title = save ? `“${clip(oneLine(save.title), 40)}”` : "a save";
   switch (name) {
     case "find_saves": return "Searching your saves…";
+    case "find_in_chats": return "Looking through earlier chats…";
     case "read_save": return `Reading ${title}…`;
     case "collect_facts": return `Going through every save on ${clip(oneLine(args.topic), 30)}…`;
     case "list_todos": return "Checking your to-dos…";

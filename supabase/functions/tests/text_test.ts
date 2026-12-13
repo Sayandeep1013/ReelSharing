@@ -4,6 +4,8 @@ import { fit, localTime, sameName, spread, typedByUser, zoneOr } from "../chat/t
 import { aboutSelf, clipTokens, historyFor, resultsFor, unname, wantsMore, wholeTopic } from "../chat/agent.ts";
 import { tokens } from "../chat/router.ts";
 import type { Message } from "../chat/store.ts";
+import { allowedOrigin } from "../chat/cors.ts";
+import { nextQuestions } from "../chat/handler.ts";
 
 test("times are read on the user's clock", () => {
   assert.equal(localTime("2026-12-14T09:00", "Asia/Kolkata")?.toISOString(), "2026-12-14T03:30:00.000Z");
@@ -85,4 +87,16 @@ test("history starts with the user and drops old numbering", () => {
   const turns = historyFor("small", [m("user", "a"), m("assistant", "b [1]"), m("user", "c"), m("assistant", "It was him [1, 2]."), m("user", "d")]);
   assert.equal(turns[0].role, "user");
   assert.deepEqual(turns.map((t) => t.text), ["c", "It was him.", "d"]);
+});
+
+test("only the website and its previews may call from a browser", () => {
+  for (const ok of ["https://reel-sharing.vercel.app", "https://reel-sharing-git-feat-x-sayan.vercel.app", "http://localhost:3000"]) assert.equal(allowedOrigin(ok), ok);
+  for (const no of ["https://evil.vercel.app", "https://reel-sharing.vercel.app.evil.com", "http://reel-sharing.vercel.app", null]) assert.equal(allowedOrigin(no), null);
+});
+
+test("suggested questions never repeat the question", () => {
+  const one = { text: "", data: { saves: [{ id: "a" }], actions: [] } };
+  assert.ok(!nextQuestions("Anything else like it?", one).includes("Anything else like it?"));
+  assert.deepEqual(nextQuestions("hi", { text: "", data: { saves: [{ id: "a" }, { id: "b" }], actions: [{ type: "collection_add" }] } }),
+    ["Which one should I open first?", "What's still open on my to-dos?"]);
 });

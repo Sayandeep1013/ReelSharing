@@ -37,5 +37,7 @@ jobs:
         run: psql -v ON_ERROR_STOP=1 -q -f supabase/tests/reel_facts.sql
       - name: Chat, spend limits and meaning search
         run: psql -v ON_ERROR_STOP=1 -q -f supabase/tests/ai_chat.sql
+      - name: Chats reach every device from a cursor
+        run: psql -v ON_ERROR_STOP=1 -q -f supabase/tests/chat_sync.sql
       - name: Questions asked at the same moment can't pass a spend limit
         run: bash supabase/tests/spend_race.sh

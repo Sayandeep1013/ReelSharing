@@ -6,6 +6,7 @@ import { openaiCompatible } from "./openai.ts";
 import { handle } from "./handler.ts";
 import type { Embed } from "./search.ts";
 import { Store } from "./store.ts";
+import { withCors } from "./cors.ts";
 
 // Supabase's runtime provides these.
 declare const EdgeRuntime: { waitUntil(work: Promise<unknown>): void } | undefined;
@@ -19,7 +20,10 @@ const admin = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE
 const session = typeof Supabase === "undefined" ? null : new Supabase.ai.Session("gte-small");
 const embed: Embed | null = session ? async (text) => Array.from(await session.run(text, { mean_pool: true, normalize: true })) : null;
 
-Deno.serve(async (request) => {
+Deno.serve(async (request) => withCors(request, await serve(request)));
+
+async function serve(request: Request): Promise<Response> {
+  if (request.method === "OPTIONS") return new Response(null, { status: 204 });
   if (request.method !== "POST") return Response.json({ error: { code: "bad", message: "POST only" } }, { status: 405 });
   try {
     const token = request.headers.get("Authorization")?.replace(/^Bearer\s+/i, "") ?? "";
@@ -38,4 +42,4 @@ Deno.serve(async (request) => {
     console.error("chat: request failed", e);
     return Response.json({ error: { code: "failed", message: "Something went wrong. Try again." } }, { status: 500 });
   }
-});
+}

@@ -33,6 +33,12 @@ import java.util.UUID;
 public final class ChatActivity extends Activity implements Chat.Listener, ChatViews.Host {
     static final String EXTRA_CHAT = "chat_id";
     static final String EXTRA_NOTE = "note_id";
+    /** Start a new chat even if one was used a moment ago. */
+    static final String EXTRA_NEW = "new_chat";
+    /** Ask this at once (a suggestion pressed on the Ask tab). */
+    static final String EXTRA_ASK = "ask";
+    /** Put this in the message box and wait for the rest. */
+    static final String EXTRA_TYPE = "type";
     private static final long SAME_CHAT_MS = 60 * 60_000L;   // coming back within an hour goes on with the last chat
     private static final int MAX_QUESTION = 2000;
     /** What can be typed after "@", and the model it stands for. */
@@ -50,6 +56,7 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
     private TextView model;
     private LinearLayout chips;  // the save it's about, or model names while typing "@"
     private TextView liveStatus;
+    private LinearLayout about;   // "Talking about" and the covers of the saves the last answer was about
     private TextView liveText;
 
     /** A new chat about one save. */
@@ -67,7 +74,7 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
         store = new ChatStore(this);
         chatId = state != null ? state.getString("chat") : getIntent().getStringExtra(EXTRA_CHAT);
         noteId = state != null ? state.getString("note") : getIntent().getStringExtra(EXTRA_NOTE);
-        if (chatId == null && noteId == null) {
+        if (chatId == null && noteId == null && !getIntent().getBooleanExtra(EXTRA_NEW, false)) {
             List<ChatStore.Summary> chats = store.chats();
             if (!chats.isEmpty() && System.currentTimeMillis() - chats.get(0).at < SAME_CHAT_MS) chatId = chats.get(0).id;
         }
@@ -75,6 +82,7 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
         screen = new Screen(this, header(), footer());
         if (state != null) input.setText(state.getString("typed", ""));
         render(true);
+        if (state == null) startWith(getIntent().getStringExtra(EXTRA_ASK), getIntent().getStringExtra(EXTRA_TYPE));
         fetchMessages();
         fetchSettings();
         Chat.prepare(getApplicationContext());
@@ -91,6 +99,8 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
         super.onResume();
         if (store == null) return;
         Chat.listen(this);
+        // Asked on the website or another phone: bring it here.
+        ChatSync.soon(this, () -> { if (!isDestroyed() && Chat.live == null) render(false); });
         // Asked, then the app was closed before the answer came: fetch it now.
         if (Chat.live == null) {
             List<ChatStore.Message> messages = store.messages(chatId);
@@ -117,21 +127,82 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.addView(Headers.back(this, "BACK"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        bar.addView(icon("+", "New chat", v -> newChat()));
-        TextView menu = icon("⋯", "Menu", null);
-        menu.setOnClickListener(v -> menu(menu));
-        bar.addView(menu);
-        return bar;
+        bar.addView(Icons.button(this, "message-circle-plus", "New chat", v -> newChat()));
+        View[] menu = new View[1];
+        menu[0] = Icons.button(this, "ellipsis", "Menu", v -> menu(menu[0]));
+        bar.addView(menu[0]);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Sheet.BG);
+        box.addView(bar);
+        about = new LinearLayout(this);
+        about.setGravity(Gravity.CENTER_VERTICAL);
+        about.setPadding(0, Sheet.px(this, 2), 0, Sheet.px(this, 8));
+        about.setVisibility(View.GONE);
+        box.addView(about);
+        return box;
     }
 
-    private TextView icon(String glyph, String description, View.OnClickListener click) {
-        TextView button = Sheet.text(this, glyph, 22, Sheet.TEXT, Sheet.BOLD);
-        button.setGravity(Gravity.CENTER);
-        button.setContentDescription(description);
-        button.setMinWidth(Sheet.px(this, 44));
-        button.setMinHeight(Sheet.px(this, 44));
-        if (click != null) button.setOnClickListener(click);
-        return button;
+    /** The saves the last answer was about, as small covers under the header: what "it" means now. */
+    private void paintAbout(List<ChatStore.Message> messages) {
+        if (about == null) return;
+        about.removeAllViews();
+        JSONArray saves = null;
+        for (int i = messages.size() - 1; i >= 0 && saves == null; i--) {
+            ChatStore.Message m = messages.get(i);
+            if (!m.mine()) saves = m.data.optJSONArray("saves");
+        }
+        int shown = 0;
+        StringBuilder names = new StringBuilder();
+        for (int i = 0; saves != null && i < saves.length() && shown < 4; i++) {
+            JSONObject save = saves.optJSONObject(i);
+            String id = save == null ? "" : save.optString("id");
+            JSONObject note = id.isEmpty() ? null : Vault.get(this).note(id);
+            if (note == null) continue;
+            if (shown == 0) {
+                TextView label = Sheet.text(this, "Talking about", 13, Sheet.MUTED, Sheet.BODY);
+                label.setPadding(0, 0, Sheet.px(this, 8), 0);
+                about.addView(label);
+            }
+            android.widget.ImageView cover = new android.widget.ImageView(this);
+            cover.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+            cover.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(this, 5), 0, 0));
+            cover.setClipToOutline(true);
+            String url = Labels.cover(note);
+            if (url != null) Images.load(cover, url, Sheet.px(this, 40));
+            cover.setContentDescription(Labels.title(note));
+            cover.setOnClickListener(v -> NoteActivity.open(this, id));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(Sheet.px(this, 26), Sheet.px(this, 34));
+            p.rightMargin = Sheet.px(this, 6);
+            about.addView(cover, p);
+            names.append(shown == 0 ? "" : ", ").append(Labels.title(note));
+            shown++;
+        }
+        about.setContentDescription(shown == 0 ? null : "Talking about " + names);
+        about.setVisibility(shown == 0 ? View.GONE : View.VISIBLE);
+    }
+
+    /** Up to three next questions under the last answer (made by rules on the server, in data.next). */
+    private View nextQuestions(ChatStore.Message answer) {
+        JSONArray next = answer.data.optJSONArray("next");
+        if (next == null || next.length() == 0) return null;
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < next.length() && i < 3; i++) {
+            String q = next.optString(i, "").trim();
+            if (q.isEmpty()) continue;
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, Sheet.px(this, 9), 0, Sheet.px(this, 9));
+            row.addView(Icons.view(this, "corner-down-right", Sheet.SIGNAL, 18), new LinearLayout.LayoutParams(Sheet.px(this, 18), Sheet.px(this, 18)));
+            TextView words = Sheet.text(this, q, 15, Sheet.TEXT, Sheet.BODY);
+            words.setPadding(Sheet.px(this, 11), 0, 0, 0);
+            row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            row.setContentDescription("Ask: " + q);
+            row.setOnClickListener(v -> ask(q));
+            list.addView(row);
+        }
+        return list.getChildCount() == 0 ? null : list;
     }
 
     private void menu(View anchor) {
@@ -249,6 +320,17 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
 
     // ── Asking ─────────────────────────────────────────────────────────────
 
+    private void startWith(String asked, String typed) {
+        if (asked != null && !asked.trim().isEmpty()) {
+            input.post(() -> ask(asked));   // once Chat is ready to listen
+        } else if (typed != null) {
+            input.setText(typed);
+            input.setSelection(typed.length());
+            input.requestFocus();
+            getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        }
+    }
+
     private void ask(String typed) {
         String text = typed.trim();
         if (text.isEmpty() || Chat.live != null) return;
@@ -316,6 +398,7 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
         List<ChatStore.Message> messages = store.messages(chatId);
         paintSend();
         if (messages.isEmpty()) {
+            paintAbout(messages);
             empty();
             return;
         }
@@ -336,6 +419,12 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
                 screen.add(ChatViews.failure(this, m, this), 18);
             }
         }
+        ChatStore.Message last = messages.get(messages.size() - 1);
+        if (!last.mine() && Chat.live == null) {
+            View next = nextQuestions(last);
+            if (next != null) screen.add(next, 14);
+        }
+        paintAbout(messages);
         if (follow) toBottom(); else Scrolls.keep(screen.scroll, y);
     }
 

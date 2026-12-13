@@ -24,7 +24,6 @@ import android.text.TextWatcher;
 import android.text.Editable;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.PopupMenu;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.content.res.ColorStateList;
@@ -42,7 +41,6 @@ import java.util.Locale;
  */
 public final class MainActivity extends Activity {
     private static final long POLL_MS = 6000;
-    private static final String[] FILTERS = {"active", "new", "done", "all"};
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable poll = () -> load(false, false);
@@ -52,7 +50,12 @@ public final class MainActivity extends Activity {
     private JSONArray notes;
     private JSONArray collections;              // as drawn in the strip, with counts
     private java.util.Map<String, String> collectionNames;
-    private String filter = "active";
+    private String filter = "all";
+    private java.util.Set<String> selected;   // picking saves on the Saves tab
+    private String tab = Nav.HOME;
+    private FrameLayout navSlot;
+    private int drawnSignal;
+    private boolean focusSearch;
     private String query = "";
     private LinearLayout savesBox;
     private boolean loading;
@@ -74,9 +77,13 @@ public final class MainActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         client = new ReelClient(getApplicationContext());
-        screen = new Screen(this);
+        navSlot = new FrameLayout(this);
+        screen = new Screen(this, null, navSlot);
+        tab = startTab(getIntent().getStringExtra(Nav.EXTRA_TAB));
         if (state != null) {
-            filter = state.getString("filter", "active");
+            filter = state.getString("filter", "all");
+            if (!"new".equals(filter) && !"done".equals(filter)) filter = "all";
+            tab = startTab(state.getString("tab"));
             waitingForLogin = state.getBoolean("waitingForLogin");
         }
         if (!ReelClient.configured()) {
@@ -93,6 +100,10 @@ public final class MainActivity extends Activity {
         if (ShareActivity.AUTH_RETURNED.equals(intent.getAction())) {
             waitingForLogin = false;
             start();
+        } else if (intent.getStringExtra(Nav.EXTRA_TAB) != null && notes != null && recap != null) {
+            show(intent.getStringExtra(Nav.EXTRA_TAB));
+        } else if (intent.getStringExtra(Nav.EXTRA_TAB) != null) {
+            tab = startTab(intent.getStringExtra(Nav.EXTRA_TAB));
         }
     }
 
@@ -114,12 +125,27 @@ public final class MainActivity extends Activity {
             start();
         } else if (notes != null) {
             Vault.get(this).visit();   // back after 30+ minutes counts as a new visit
+            if (drawnSignal != Sheet.SIGNAL && recap != null) render();   // a new colour picked in Settings
             renderLocal();             // changes made inside a save show at once
             load(true, false);         // then catch up quietly
         }
     }
 
+    /** Back: stop picking, then back to Home, then leave. */
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (selected != null) {
+            selected = null;
+            render();
+        } else if (notes != null && recap != null && !Nav.HOME.equals(tab)) {
+            show(Nav.HOME);
+        } else {
+            super.onBackPressed();
+        }
+    }
+
     @Override protected void onPause() {
+        Snack.dismiss();
         visible = false;
         handler.removeCallbacks(poll);
         super.onPause();
@@ -128,6 +154,7 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putString("filter", filter);
+        state.putString("tab", tab);
         state.putBoolean("waitingForLogin", waitingForLogin);
     }
 
@@ -155,6 +182,7 @@ public final class MainActivity extends Activity {
             showSkeleton();
         }
         load(true, true);
+        ChatSync.soon(this, () -> { if (Nav.ASK.equals(tab) && notes != null && recap != null) render(); });
         askForNotifications();
     }
 
@@ -195,6 +223,7 @@ public final class MainActivity extends Activity {
             try {
                 vault.sync(client, visit);
                 JSONArray freshNotes = vault.notes();
+                Notices.afterSync(getApplicationContext(), freshNotes);
                 JSONObject freshRecap = vault.recap();
                 JSONArray freshCollections = vault.collections();
                 ui(() -> {
@@ -260,6 +289,17 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** Redraw from the phone's vault even if no save changed (the pile's order did). */
+    private void redrawNow() {
+        Vault vault = Vault.get(this);
+        if (!vault.ready()) return;
+        notes = vault.notes();
+        recap = vault.recap();
+        collections = vault.collections();
+        collectionNames = null;
+        render();
+    }
+
     /** True when the vault differs from what's on screen (saves, recap, or the collections strip). */
     private boolean differs(JSONArray freshNotes, JSONObject freshRecap, JSONArray freshCollections) {
         return notes == null || recap == null || collections == null
@@ -277,6 +317,7 @@ public final class MainActivity extends Activity {
 
     /** First open with nothing cached: the shape of the vault, breathing, plus honest progress. */
     private void showSkeleton() {
+        nav(false);
         screen.clear();
         screen.add(header(), 0);
 
@@ -485,6 +526,28 @@ public final class MainActivity extends Activity {
         return banner;
     }
 
+    /** Home, Saves or Ask; You is its own screen (Nav). */
+    void show(String which) {
+        if (Nav.YOU.equals(which)) { Nav.go(this, which); return; }
+        if (notes == null || recap == null) { tab = which; return; }
+        tab = which;
+        selected = null;
+        screen.scroll.scrollTo(0, 0);
+        render();
+    }
+
+    private String startTab(String asked) {
+        if (Nav.HOME.equals(asked) || Nav.SAVES.equals(asked) || Nav.ASK.equals(asked)) return asked;
+        String start = Look.start(this);
+        return "Saves".equals(start) ? Nav.SAVES : "Ask".equals(start) ? Nav.ASK : Nav.HOME;
+    }
+
+    private void nav(boolean on) {
+        navSlot.removeAllViews();
+        if (on) navSlot.addView(Nav.bar(this, tab));
+        navSlot.setVisibility(on ? View.VISIBLE : View.GONE);
+    }
+
     private void render() {
         int scrollY = screen.scroll.getScrollY();
         skeletonBar = null;
@@ -492,116 +555,205 @@ public final class MainActivity extends Activity {
         skeletonTimer = null;
         if (collections == null) collections = Vault.get(this).collections();
         collectionNames = SaveRows.names(collections);
+        drawnSignal = Sheet.SIGNAL;
         screen.clear();
+        nav(true);
+        savesBox = null;
         screen.add(header(), 0);
         // The status line always keeps its room, so the page doesn't jump when it comes and goes.
-        screen.add(syncStatus(), 2);
-        View ai = updateBanner();
-        if (ai == null) ai = aiBanner();
-        if (ai != null) screen.add(ai, 14);
-
-        TextView headline = Sheet.text(this, recap.optString("headline", "Your vault"), 30, Sheet.TEXT, Sheet.HEAD);
-        headline.setLineSpacing(0, 1.0f);
-        screen.add(headline, ai == null ? 8 : 22);   // the status slot above already makes room
-
-        JSONObject totals = recap.optJSONObject("totals");
-        int saves = totals == null ? notes.length() : totals.optInt("all", notes.length());
-        int todo = totals == null ? 0 : totals.optInt("open_actions", 0);
-        int unopened = totals == null ? 0 : totals.optInt("unopened", 0);
-        screen.add(Sheet.stats(this, new int[]{saves, todo, unopened},
-                new String[]{"saves", "to do", "unopened"}), 18);
-
-        // Collections the AI made from what you save (docs/collections.md).
-        if (notes.length() > 0) {
-            screen.add(Sheet.label(this, "Collections", Sheet.TEXT), 30);
-            // After a command: draw what it changed (already synced), then catch up as usual.
-            screen.add(CollectionViews.strip(this, collections, () -> {
-                renderLocal();
-                load(false, false);
-            }), 12);
-        }
-
-        if (notes.length() > 0) {
-            screen.add(ChatViews.askBar(this), 22);
-            TextView into = ChatViews.mono(this, "WHAT YOU'RE INTO  →", Sheet.MUTED);
-            into.setPadding(0, Sheet.px(this, 12), 0, Sheet.px(this, 12));
-            into.setOnClickListener(v -> startActivity(new Intent(this, ProfileActivity.class)));
-            screen.add(into, 4);
-        }
-        addDue(recap.optJSONArray("due_reminders"));
-        addTodos(recap.optJSONArray("open_actions"));
-        screen.add(searchBox(), 30);
-        screen.add(filterTabs(), 12);
-        savesBox = Sheet.column(this, 0);
-        screen.add(savesBox, 0);
-        fillSaves();
-
-        TextView web = Sheet.text(this, "Open the full vault on the web  ↗", 13, Sheet.MUTED, Sheet.MONO);
-        web.setGravity(Gravity.CENTER);
-        web.setPadding(0, Sheet.px(this, 14), 0, Sheet.px(this, 4));
-        web.setOnClickListener(v -> Tabs.open(this, ReelClient.WEB + "/dashboard"));
-        screen.add(web, 26);
-        TextView version = Sheet.text(this, "REELSHARING " + BuildConfig.VERSION_NAME, 10, Sheet.LINE, Sheet.MONO);
-        version.setGravity(Gravity.CENTER);
-        version.setLetterSpacing(0.14f);
-        screen.add(version, 6);
-
+        screen.add(syncStatus(), 0);
+        if (Nav.SAVES.equals(tab)) saves();
+        else if (Nav.ASK.equals(tab)) ask();
+        else home();
         Scrolls.keep(screen.scroll, scrollY);   // same place, before the first frame: taps land where you aim
         if (anyInProgress()) handler.postDelayed(poll, POLL_MS);
     }
 
-    private View header() {
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.addView(Sheet.label(this, "ReelSharing", Sheet.TEXT),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+    // ── Home ───────────────────────────────────────────────────────────────
 
+    private void home() {
+        View banner = updateBanner();
+        if (banner == null) banner = aiBanner();
+        if (banner != null) screen.add(banner, 8);
+        java.util.List<Todos.Item> open = Todos.open(notes);
+        JSONObject totals = recap.optJSONObject("totals");
+        int unopened = totals == null ? 0 : totals.optInt("unopened", 0);
+        if (notes.length() == 0) {
+            screen.add(lead("Nothing saved yet.", "In Instagram, YouTube or Reddit tap Share, then ReelSharing."), 12);
+            return;
+        }
+        screen.add(lead(open.isEmpty() ? "Nothing left to try." : open.size() + (open.size() == 1 ? " thing to try." : " things to try."),
+                unopened == 0 ? "Every save opened." : (unopened == 1 ? "One save" : unopened + " saves") + " never opened."), 12);
+        View pile = CardStack.of(this, notes, this::redrawNow);
+        if (pile != null) screen.add(pile, 14);
+        addDue(recap.optJSONArray("due_reminders"));
+        if (!open.isEmpty()) {
+            screen.add(section("Next up", "All " + open.size(), v -> startActivity(new Intent(this, TodosActivity.class))), 28);
+            LinearLayout list = Sheet.column(this, 8);
+            java.util.Set<String> shownSaves = new java.util.HashSet<>();
+            for (Todos.Item item : open) {
+                if (shownSaves.size() >= 3) break;
+                if (!shownSaves.add(item.noteId())) continue;   // one to-do per save, so the list isn't one save
+                list.addView(TodoRows.row(this, item, this::redrawNow));
+            }
+            screen.add(list, 12);
+        }
+        screen.add(section("Collections", null, null), 28);
+        // After a command: draw what it changed (already synced), then catch up as usual.
+        screen.add(CollectionViews.strip(this, collections, () -> {
+            renderLocal();
+            load(false, false);
+        }), 12);
+    }
+
+    /** "12 things to try." in white, then a quieter second sentence. */
+    private TextView lead(String loud, String quiet) {
+        android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder(loud + " " + quiet);
+        text.setSpan(new android.text.style.ForegroundColorSpan(Sheet.MUTED), loud.length() + 1, text.length(), 0);
+        TextView lead = Sheet.text(this, text, 30, Sheet.TEXT, Sheet.HEAD);
+        lead.setLineSpacing(0, 0.95f);
+        return lead;
+    }
+
+    /** A section title with an optional "All 12 ›" on the right. */
+    private View section(String title, String more, View.OnClickListener click) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(Sheet.text(this, title, 18, Sheet.TEXT, Sheet.HEAD),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (more != null) {
+            LinearLayout link = new LinearLayout(this);
+            link.setGravity(Gravity.CENTER_VERTICAL);
+            link.setPadding(Sheet.px(this, 8), Sheet.px(this, 6), 0, Sheet.px(this, 6));
+            link.addView(Sheet.text(this, more, 13, Sheet.MUTED, Sheet.BODY));
+            link.addView(Icons.view(this, "chevron-right", Sheet.MUTED, 16), new LinearLayout.LayoutParams(Sheet.px(this, 16), Sheet.px(this, 16)));
+            link.setOnClickListener(click);
+            row.addView(link);
+        }
+        return row;
+    }
+
+    // ── Saves ──────────────────────────────────────────────────────────────
+
+    private void saves() {
+        View search = searchBox();
+        screen.add(search, 8);
+        if (focusSearch) {
+            focusSearch = false;
+            search.requestFocus();
+            search.post(() -> {
+                android.view.inputmethod.InputMethodManager keys = getSystemService(android.view.inputmethod.InputMethodManager.class);
+                if (keys != null) keys.showSoftInput(search, 0);
+            });
+        }
+        screen.add(SavesGrid.tools(this, filter, this::render, f -> { filter = f; render(); }, grid), 10);
+        savesBox = Sheet.column(this, 0);
+        screen.add(savesBox, 0);
+        fillSaves();
+    }
+
+    // ── Ask ────────────────────────────────────────────────────────────────
+
+    private void ask() {
+        screen.add(Sheet.text(this, "What do you want to find or do?", 34, Sheet.TEXT, Sheet.HEAD), 16);
+        java.util.List<ChatStore.Summary> chats = new ChatStore(this).chats();
+        if (!chats.isEmpty()) {
+            screen.add(section("Carry on", "All chats", v -> startActivity(new Intent(this, ChatsActivity.class))), 30);
+            LinearLayout list = Sheet.column(this, 8);
+            for (int i = 0; i < Math.min(2, chats.size()); i++) {
+                ChatStore.Summary chat = chats.get(i);
+                list.addView(Rows.item(this, "message-circle", chat.title == null || chat.title.isEmpty() ? "A chat" : chat.title,
+                        ChatViews.time(this, chat.at), null,
+                        v -> startActivity(new Intent(this, ChatActivity.class).putExtra(ChatActivity.EXTRA_CHAT, chat.id))));
+                ((View) list.getChildAt(list.getChildCount() - 1)).setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(this, 14), 0, 0));
+            }
+            screen.add(list, 12);
+        }
+        screen.add(section("Ask something new", null, null), 28);
+        LinearLayout ideas = Sheet.column(this, 8);
+        String[][] asks = {{"search", "Find the reel I saved about…", ""},
+                {"square-check-big", "Give me three things to try tonight", "Give me three things to try tonight"},
+                {"calendar", "What did I save this week?", "What did I save this week?"}};
+        for (String[] a : asks) {
+            LinearLayout row = Rows.item(this, a[0], a[1], null, null, v -> startActivity(new Intent(this, ChatActivity.class)
+                    .putExtra(ChatActivity.EXTRA_NEW, true)
+                    .putExtra(a[2].isEmpty() ? ChatActivity.EXTRA_TYPE : ChatActivity.EXTRA_ASK,
+                            a[2].isEmpty() ? "Find the reel I saved about " : a[2])));
+            row.setBackground(Sheet.shape(0, Sheet.px(this, 14), Sheet.px(this, 1), Sheet.LINE));
+            ideas.addView(row);
+        }
+        screen.add(ideas, 12);
+        screen.add(ChatViews.askBar(this), 22);
+        if (KeysActivity.bannerText(KeysActivity.cached(this)) != null) {
+            View ai = aiBanner();
+            if (ai != null) screen.add(ai, 14);
+        }
+    }
+
+    /** What the grid asks of this screen. */
+    private final SavesGrid.Host grid = new SavesGrid.Host() {
+        @Override public java.util.Set<String> selected() { return selected; }
+
+        @Override public void startSelecting(String firstId) {
+            if (selected == null) selected = new java.util.LinkedHashSet<>();
+            if (firstId != null) selected.add(firstId);
+            render();
+        }
+
+        @Override public void selectionChanged() { render(); }
+
+        @Override public void changed() { redrawNow(); }
+    };
+
+    /** The header while picking saves: how many, and what to do with them. */
+    private View selectionHeader() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setMinimumHeight(Sheet.px(this, 48));
+        bar.addView(Icons.button(this, "x", "Stop selecting", v -> { selected = null; render(); }));
+        TextView count = Sheet.text(this, selected.size() + " selected", 22, Sheet.TEXT, Sheet.HEAD);
+        count.setPadding(Sheet.px(this, 6), 0, 0, 0);
+        bar.addView(count, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (!selected.isEmpty()) {
+            bar.addView(Icons.button(this, "check", "Mark done", v -> {
+                for (String id : selected) Vault.get(this).setState(id, "done");
+                Snack.show(this, selected.size() == 1 ? "Marked done" : selected.size() + " marked done", null);
+                selected = null;
+                redrawNow();
+            }));
+            bar.addView(Icons.button(this, "folder-plus", "Add to a collection", v ->
+                    CollectionViews.pickMany(this, new java.util.ArrayList<>(selected), () -> { selected = null; redrawNow(); })));
+            bar.addView(Icons.button(this, "trash-2", "Delete", v -> confirmDeleteSelected()));
+        }
+        return bar;
+    }
+
+    private void confirmDeleteSelected() {
+        int n = selected.size();
+        Dialogs.show(this, new Sheet(this).sticker("Delete", Sheet.SIGNAL)
+                .title(n == 1 ? "Delete this save?" : "Delete " + n + " saves?")
+                .message("They go from your vault and your memory: their to-dos, reminders and collections too.")
+                .primary("Delete", () -> {
+                    for (String id : selected) Vault.get(this).delete(id);
+                    selected = null;
+                    redrawNow();
+                })
+                .secondary("Cancel", () -> { })
+                .create());
+    }
+
+    private View header() {
+        if (Nav.SAVES.equals(tab) && selected != null) return selectionHeader();
+        View extra = null;
+        if (Nav.HOME.equals(tab)) extra = Icons.button(this, "search", "Search your saves", v -> { focusSearch = true; show(Nav.SAVES); });
+        else if (Nav.ASK.equals(tab)) extra = Icons.button(this, "history", "Earlier chats", v -> startActivity(new Intent(this, ChatsActivity.class)));
         updateBadge = Sheet.text(this, "UPDATE", 10, Sheet.BG, Sheet.MONO);
         updateBadge.setLetterSpacing(0.12f);
         updateBadge.setPadding(Sheet.px(this, 8), Sheet.px(this, 4), Sheet.px(this, 8), Sheet.px(this, 4));
         updateBadge.setBackground(Sheet.shape(Sheet.SIGNAL, Sheet.px(this, 6), 0, 0));
         updateBadge.setOnClickListener(v -> openUpdates());
         updateBadge.setVisibility(UpdateNotice.available(this) ? View.VISIBLE : View.GONE);
-        bar.addView(updateBadge);
-
-        bar.addView(iconButton("↻", "Refresh", v -> { if (notes != null) refresh(); }));
-        TextView menu = iconButton("⋯", "Menu", null);
-        menu.setOnClickListener(v -> showMenu(menu));
-        bar.addView(menu);
-        return bar;
-    }
-
-    private TextView iconButton(String glyph, String description, View.OnClickListener click) {
-        TextView button = Sheet.text(this, glyph, 20, Sheet.TEXT, Sheet.BOLD);
-        button.setGravity(Gravity.CENTER);
-        button.setContentDescription(description);
-        button.setMinWidth(Sheet.px(this, 44));
-        button.setMinHeight(Sheet.px(this, 44));
-        if (click != null) button.setOnClickListener(click);
-        return button;
-    }
-
-    private void showMenu(View anchor) {
-        PopupMenu menu = new PopupMenu(this, anchor);
-        menu.getMenu().add(0, 7, 0, "What you're into");
-        menu.getMenu().add(0, 5, 0, "What I know about you");
-        menu.getMenu().add(0, 6, 0, "Chat settings");
-        menu.getMenu().add(0, 4, 0, "AI keys");
-        menu.getMenu().add(0, 1, 1, "Open on the web");
-        menu.getMenu().add(0, 2, 2, UpdateNotice.available(this) ? "Update available" : "Check for updates");
-        menu.getMenu().add(0, 3, 3, "Sign out");
-        menu.setOnMenuItemClickListener(item -> {
-            if (item.getItemId() == 4) KeysActivity.open(this);
-            else if (item.getItemId() == 7) startActivity(new Intent(this, ProfileActivity.class));
-            else if (item.getItemId() == 5) startActivity(new Intent(this, MemoryActivity.class));
-            else if (item.getItemId() == 6) startActivity(new Intent(this, ChatSettingsActivity.class));
-            else if (item.getItemId() == 1) Tabs.open(this, ReelClient.WEB + "/dashboard");
-            else if (item.getItemId() == 2) openUpdates();
-            else signOut();
-            return true;
-        });
-        menu.show();
+        return Headers.top(this, updateBadge, extra);
     }
 
     private void showUpdateBadge() {
@@ -623,67 +775,15 @@ public final class MainActivity extends Activity {
         screen.add(list, 12);
     }
 
-    private void addTodos(JSONArray items) {
-        screen.add(Sheet.label(this, "What to do next", Sheet.TEXT), 30);
-        if (items == null || items.length() == 0) {
-            TextView none = Sheet.text(this, "Nothing open. New saves come with a few to-dos.", 14, Sheet.MUTED, Sheet.BODY);
-            screen.add(none, 10);
-            return;
-        }
-        LinearLayout list = Sheet.column(this, 8);
-        int shown = 0;
-        for (int i = 0; i < items.length() && shown < 4; i++) {
-            JSONObject item = items.optJSONObject(i);
-            JSONObject note = item == null ? null : item.optJSONObject("note");
-            JSONObject action = item == null ? null : item.optJSONObject("action");
-            if (note == null || action == null) continue;
-            final String noteId = note.optString("id");
-            final String actionId = action.optString("id");
-            list.addView(Sheet.todo(this, action.optString("text"), note.optString("title"),
-                    undo -> {
-                        Vault.get(this).setActionDone(noteId, actionId, true);
-                        toast("Done ✓");
-                        handler.postDelayed(this::renderLocal, 700);   // let the tick animation finish
-                    }));
-            shown++;
-        }
-        screen.add(list, 12);
-        if (items.length() > shown) {
-            TextView more = Sheet.text(this, "+ " + (items.length() - shown) + " more inside your saves",
-                    12, Sheet.MUTED, Sheet.MONO);
-            screen.add(more, 10);
-        }
-    }
-
-    private View filterTabs() {
-        LinearLayout tabs = new LinearLayout(this);
-        tabs.setOrientation(LinearLayout.HORIZONTAL);
-        for (String name : FILTERS) {
-            int count = 0;
-            for (int i = 0; i < notes.length(); i++) {
-                JSONObject note = notes.optJSONObject(i);
-                if (note != null && Labels.matches(note, name)) count++;
-            }
-            boolean on = name.equals(filter);
-            TextView tab = Sheet.text(this, name.toUpperCase(Locale.ROOT) + " " + count, 11,
-                    on ? Sheet.BG : Sheet.MUTED, Sheet.MONO);
-            tab.setLetterSpacing(0.1f);
-            tab.setGravity(Gravity.CENTER);
-            tab.setPadding(Sheet.px(this, 10), Sheet.px(this, 8), Sheet.px(this, 10), Sheet.px(this, 8));
-            tab.setBackground(Sheet.shape(on ? Sheet.TEXT : 0, Sheet.px(this, 8),
-                    on ? 0 : Sheet.px(this, 1), Sheet.LINE));
-            tab.setOnClickListener(v -> { filter = name; render(); });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-            if (tabs.getChildCount() > 0) params.leftMargin = Sheet.px(this, 6);
-            tabs.addView(tab, params);
-        }
-        return tabs;
-    }
 
     /** Search the vault on the phone: instant, offline, every word must match. */
     private View searchBox() {
         EditText box = new EditText(this);
         box.setHint("Search your saves");
+        android.graphics.drawable.Drawable glass = Icons.drawable(this, "search", Sheet.MUTED);
+        glass.setBounds(0, 0, Sheet.px(this, 20), Sheet.px(this, 20));
+        box.setCompoundDrawablesRelative(glass, null, null, null);
+        box.setCompoundDrawablePadding(Sheet.px(this, 10));
         box.setHintTextColor(Sheet.MUTED);
         box.setTextColor(Sheet.TEXT);
         box.setTextSize(15);
@@ -706,28 +806,10 @@ public final class MainActivity extends Activity {
 
     private void fillSaves() {
         if (savesBox == null) return;
-        savesBox.removeAllViews();
         JSONArray source = query.isEmpty() ? notes : Vault.get(this).search(query);
-        LinearLayout list = Sheet.column(this, 10);
         // Built once per draw, not on every keystroke of a search.
         if (collectionNames == null) collectionNames = SaveRows.names(Vault.get(this));
-        for (int i = 0; source != null && i < source.length(); i++) {
-            JSONObject note = source.optJSONObject(i);
-            if (note != null && (!query.isEmpty() || Labels.matches(note, filter))) {
-                list.addView(SaveRows.row(this, note, collectionNames, this::renderLocal));
-            }
-        }
-        if (list.getChildCount() == 0) {
-            String empty = !query.isEmpty() ? "No saves match “" + query + "”."
-                    : notes.length() == 0 ? "Nothing saved yet. In Instagram, YouTube or Reddit tap Share → ReelSharing."
-                    : "Nothing here. Try another tab.";
-            savesBox.addView(Sheet.text(this, empty, 14, Sheet.MUTED, Sheet.BODY), Sheet.wide(this, 16));
-            return;
-        }
-        savesBox.addView(list, Sheet.wide(this, 14));
-        TextView hint = Sheet.text(this, "Long-press a save to delete it", 11, Sheet.MUTED, Sheet.MONO);
-        hint.setGravity(Gravity.CENTER);
-        savesBox.addView(hint, Sheet.wide(this, 12));
+        SavesGrid.fill(this, savesBox, source, filter, query, collectionNames, grid);
     }
 
     /** One save: a framed cover like a film negative, then words. */
@@ -757,34 +839,46 @@ public final class MainActivity extends Activity {
     // ── Signed out / sign-in ───────────────────────────────────────────────
 
     private void showSignedOut() {
+        showSignIn(false);
+    }
+
+    /** The film strip, the words and Google's button; {@code busy}: the account is being opened. */
+    private void showSignIn(boolean busy) {
+        nav(false);
         handler.removeCallbacks(poll);
         handler.removeCallbacks(tick);
         skeletonBar = null;
         syncState = SYNC_IDLE;
         screen.clear();
-        screen.add(Sheet.label(this, "ReelSharing", Sheet.TEXT), 0);
-        TextView title = Sheet.text(this, "Your saved reels,\nremembered.", 40, Sheet.TEXT, Sheet.HEAD);
-        title.setLineSpacing(0, 0.95f);
-        screen.add(title, 64);
-        screen.add(Sheet.text(this, "Share a reel, short or post to ReelSharing and keep scrolling. "
-                + "We summarise it, pull out what to do with it, and show you what's waiting "
-                + "every time you open the app.", 16, Sheet.MUTED, Sheet.BODY), 14);
+        View hello = SignInView.make(this, fullHeight(), busy, v -> signInWithGoogle());
+        screen.add(hello, 0);
+        screen.scroll.post(() -> {
+            int h = fullHeight();
+            if (h > 0 && hello.getLayoutParams().height != h) {
+                hello.getLayoutParams().height = h;
+                hello.requestLayout();
+            }
+        });
+    }
 
-        String[] steps = {"01  SIGN IN ONCE", "02  SHARE → REELSHARING", "03  COME BACK HERE"};
-        LinearLayout list = Sheet.column(this, 0);
-        for (String step : steps) {
-            TextView line = Sheet.text(this, step, 13, Sheet.TEXT, Sheet.MONO);
-            line.setLetterSpacing(0.08f);
-            line.setPadding(0, Sheet.px(this, 12), 0, Sheet.px(this, 12));
-            list.addView(line);
-            View rule = new View(this);
-            rule.setBackgroundColor(Sheet.LINE);
-            list.addView(rule, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Sheet.px(this, 1)));
-        }
-        screen.add(list, 28);
-        screen.add(Sheet.button(this, "Sign in with Google", true, v -> startLogin()), 36);
-        screen.add(Sheet.button(this, UpdateNotice.available(this) ? "Update available" : "Check for updates",
-                false, v -> openUpdates()), 10);
+    /** What the screen shows below the status bar: the sign-in screen fills it and doesn't scroll. */
+    private int fullHeight() {
+        int h = screen.scroll.getHeight() - screen.column.getPaddingTop() - screen.column.getPaddingBottom();
+        return h > 0 ? h : (int) (getResources().getDisplayMetrics().heightPixels * 0.86f);
+    }
+
+    private void signInWithGoogle() {
+        GoogleSignIn.start(this, client, new GoogleSignIn.Done() {
+            @Override public void opening() { if (!isDestroyed()) showSignIn(true); }
+            @Override public void signedIn() { if (!isDestroyed()) start(); }
+            @Override public void useBrowser() { if (!isDestroyed()) startLogin(); }
+            @Override public void cancelled() { }
+            @Override public void failed(String why) {
+                if (isDestroyed()) return;
+                showSignIn(false);
+                toast(why);
+            }
+        });
     }
 
     private void startLogin() {
@@ -813,6 +907,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showWaiting() {
+        nav(false);
         screen.clear();
         screen.add(Sheet.label(this, "Almost there", Sheet.SIGNAL), 0);
         screen.add(Sheet.text(this, "Finish signing in", 34, Sheet.TEXT, Sheet.HEAD), 64);
@@ -821,13 +916,6 @@ public final class MainActivity extends Activity {
         screen.add(Sheet.button(this, "Restart sign-in", true, v -> startLogin()), 32);
     }
 
-    private void signOut() {
-        screen.loading("Signing out…");
-        ReelClient.IO.execute(() -> {
-            client.signOut();
-            ui(() -> { notes = null; recap = null; collections = null; showSignedOut(); });
-        });
-    }
 
     // ── Plumbing ───────────────────────────────────────────────────────────
 
@@ -836,6 +924,7 @@ public final class MainActivity extends Activity {
     }
 
     private void message(String title, String body) {
+        nav(false);
         screen.clear();
         screen.add(Sheet.label(this, "ReelSharing", Sheet.TEXT), 0);
         screen.add(Sheet.text(this, title, 34, Sheet.TEXT, Sheet.HEAD), 64);

@@ -81,6 +81,99 @@ public final class ScreensTest {
         draw(open(ProfileActivity.class), "profile-map");
     }
 
+    @Test public void everyTab() throws Exception {
+        MainActivity main = open(MainActivity.class);
+        Vault vault = Vault.get(context);
+        for (String[] f : new String[][]{{"notes", null}, {"recap", null}, {"collections", null}}) {
+            Field field = MainActivity.class.getDeclaredField(f[0]);
+            field.setAccessible(true);
+            field.set(main, f[0].equals("notes") ? vault.notes() : f[0].equals("recap") ? vault.recap() : vault.collections());
+        }
+        for (String tab : new String[]{Nav.HOME, Nav.SAVES, Nav.ASK}) {
+            main.show(tab);
+            settle();
+            draw(main, "tab-" + tab);
+        }
+        Look.setColumns(context, 2);
+        main.show(Nav.SAVES);
+        settle();
+        draw(main, "saves-2-across");
+        Look.setColumns(context, 0);
+        main.show(Nav.SAVES);
+        settle();
+        draw(main, "saves-list");
+        Look.setColumns(context, 3);
+        main.show(Nav.SAVES);
+        settle();
+        View select = described(main.getWindow().getDecorView(), "Select saves");
+        assertNotNull(select);
+        select.performClick();
+        settle();
+        View cover = described(main.getWindow().getDecorView(), "Why this landing page converts");
+        assertNotNull(cover);
+        cover.performClick();
+        settle();
+        assertNotNull("picked", described(main.getWindow().getDecorView(), "Why this landing page converts. Picked"));
+        draw(main, "saves-select");
+        Field grid = MainActivity.class.getDeclaredField("grid");
+        grid.setAccessible(true);
+        main.onBackPressed();   // stops picking
+        settle();
+        SavesGrid.peek(main, vault.notes().getJSONObject(0), (SavesGrid.Host) grid.get(main));
+        settle();
+        drawView(org.robolectric.shadows.ShadowDialog.getLatestDialog().getWindow().getDecorView(), "saves-peek");
+        org.robolectric.shadows.ShadowDialog.getLatestDialog().dismiss();
+        main.show(Nav.HOME);
+        settle();
+        assertNotNull("the pile is on Home, unopened saves first", described(main.getWindow().getDecorView(), "A type scale that always works. Never opened"));
+        assertNull("saves already done stay out of the pile", described(main.getWindow().getDecorView(), "Grid reveal in pure CSS. "));
+        MenuSheet.show(main);
+        settle();
+        android.app.Dialog menu = org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        assertTrue(menu.isShowing());
+        drawView(menu.getWindow().getDecorView(), "menu");
+    }
+
+    @Test public void youTab() throws Exception {
+        ProfileActivity you = Robolectric.buildActivity(ProfileActivity.class,
+                new Intent(context, ProfileActivity.class).putExtra(ProfileActivity.EXTRA_TAB, true)).setup().get();
+        settle();
+        draw(you, "tab-you");
+    }
+
+    @Test public void settingsAndTodos() throws Exception {
+        draw(open(SettingsActivity.class), "settings");
+        TodosActivity todos = open(TodosActivity.class);
+        draw(todos, "todos");
+        Look.setColour(context, "Green");
+        draw(open(SettingsActivity.class), "settings-green");
+        Look.clear(context);
+    }
+
+    @Test public void signingIn() throws Exception {
+        SettingsActivity host = open(SettingsActivity.class);   // any activity: the sign-in screen is one view
+        for (boolean busy : new boolean[]{false, true}) {
+            android.widget.FrameLayout box = new android.widget.FrameLayout(host);
+            View hello = SignInView.make(host, 2200, busy, v -> { });
+            box.addView(hello, new android.widget.FrameLayout.LayoutParams(1080, 2200));
+            host.setContentView(box);   // on screen: the strip starts falling once it's attached
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.SECONDS);   // the strip has landed
+            box.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(2200, View.MeasureSpec.EXACTLY));
+            box.layout(0, 0, 1080, 2200);
+            drawView(box, busy ? "signin-busy" : "signin");
+            assertEquals(!busy, hasText(hello, "Continue with Google"));
+            assertEquals(busy, hasText(hello, "Getting your saves"));
+        }
+        assertEquals("the nonce's hash, as Google and Supabase compute it",
+                "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", GoogleSignIn.sha256("hello"));
+    }
+
+    private static boolean hasText(View root, String text) {
+        java.util.ArrayList<View> found = new java.util.ArrayList<>();
+        root.findViewsWithText(found, text, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+        return !found.isEmpty();
+    }
+
     @Test public void everyWrappedCard() throws Exception {
         WrappedActivity wrapped = open(WrappedActivity.class);
         assertFalse("12 saves are enough", wrapped.isFinishing());
@@ -125,7 +218,10 @@ public final class ScreensTest {
     }
 
     private static void draw(Activity activity, String name) throws Exception {
-        View root = activity.getWindow().getDecorView();
+        drawView(activity.getWindow().getDecorView(), name);
+    }
+
+    private static void drawView(View root, String name) throws Exception {
         assertTrue("laid out", root.getWidth() > 0 && root.getHeight() > 0);
         Bitmap picture = Bitmap.createBitmap(root.getWidth(), root.getHeight(), Bitmap.Config.ARGB_8888);
         root.draw(new Canvas(picture));

@@ -14,7 +14,7 @@ import android.database.sqlite.SQLiteOpenHelper;
  *   chat    questions and answers (docs/ai-chat.md), and what became of each answer's actions
  */
 final class VaultDb extends SQLiteOpenHelper {
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
     private static VaultDb instance;
 
     static synchronized VaultDb get(Context context) {
@@ -46,6 +46,24 @@ final class VaultDb extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX outbox_note ON outbox(note_id)");
         db.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)");
         createChat(db);
+        createChats(db);
+    }
+
+    /** The account's chats as the server last said (title, pinned, deleted), and what this phone changed meanwhile. */
+    private static void createChats(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE chats ("
+                + " id TEXT PRIMARY KEY,"
+                + " title TEXT NOT NULL DEFAULT '',"
+                + " pinned INTEGER NOT NULL DEFAULT 0,"
+                + " deleted INTEGER NOT NULL DEFAULT 0,"
+                + " updated_at INTEGER NOT NULL DEFAULT 0)");
+        db.execSQL("CREATE TABLE chat_ops ("
+                + " seq INTEGER PRIMARY KEY AUTOINCREMENT,"
+                + " op_id TEXT NOT NULL UNIQUE,"
+                + " type TEXT NOT NULL,"              // rename | pin | delete
+                + " chat_id TEXT NOT NULL,"
+                + " title TEXT,"
+                + " pinned INTEGER)");
     }
 
     private static void createChat(SQLiteDatabase db) {
@@ -68,5 +86,6 @@ final class VaultDb extends SQLiteOpenHelper {
             // Saves now come with their topics: download everything once more. What's here stays meanwhile.
             db.execSQL("DELETE FROM meta WHERE key = 'cursor'");
         }
+        if (oldVersion < 3) createChats(db);   // chats now reach every device (docs/ai-chat.md)
     }
 }

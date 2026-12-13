@@ -1,0 +1,7 @@
+<!-- The app mark, for headers. Tinted in code. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="1.4" android:scaleY="1.4" android:rotation="-7" android:pivotX="54" android:pivotY="54">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M42,26H66A8,8 0 0 1 74,34V79C74,83 69.5,84.6 66.5,82L56.6,72C55,70.7 53,70.7 51.4,72L41.5,82C38.5,84.6 34,83 34,79V34A8,8 0 0 1 42,26ZM37.6,33.8v1.4a2,2 0 0 0 2,2h0.8a2,2 0 0 0 2,-2v-1.4a2,2 0 0 0 -2,-2h-0.8a2,2 0 0 0 -2,2zM37.6,44.3v1.4a2,2 0 0 0 2,2h0.8a2,2 0 0 0 2,-2v-1.4a2,2 0 0 0 -2,-2h-0.8a2,2 0 0 0 -2,2zM37.6,54.8v1.4a2,2 0 0 0 2,2h0.8a2,2 0 0 0 2,-2v-1.4a2,2 0 0 0 -2,-2h-0.8a2,2 0 0 0 -2,2zM37.6,65.3v1.4a2,2 0 0 0 2,2h0.8a2,2 0 0 0 2,-2v-1.4a2,2 0 0 0 -2,-2h-0.8a2,2 0 0 0 -2,2zM65.6,33.8v1.4a2,2 0 0 0 2,2h0.8a2,2 0 0 0 2,-2v-1.4a2,2 0 0 0 -2,-2h-0.8a2,2 0 0 0 -2,2zM65.6,44.3v1.4a2,2 0 0 0 2,2h0.8a2,2 0 0 0 2,-2v-1.4a2,2 0 0 0 -2,-2h-0.8a2,2 0 0 0 -2,2zM65.6,54.8v1.4a2,2 0 0 0 2,2h0.8a2,2 0 0 0 2,-2v-1.4a2,2 0 0 0 -2,-2h-0.8a2,2 0 0 0 -2,2zM65.6,65.3v1.4a2,2 0 0 0 2,2h0.8a2,2 0 0 0 2,-2v-1.4a2,2 0 0 0 -2,-2h-0.8a2,2 0 0 0 -2,2zM46,36.1v17.8a3.6,3.6 0 0 0 3.6,3.6h8.8a3.6,3.6 0 0 0 3.6,-3.6v-17.8a3.6,3.6 0 0 0 -3.6,-3.6h-8.8a3.6,3.6 0 0 0 -3.6,3.6z" />
+    </group>
+</vector>

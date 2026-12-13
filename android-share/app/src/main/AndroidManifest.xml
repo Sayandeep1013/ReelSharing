@@ -14,8 +14,8 @@
          Both are given at install, without a question. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
-    <application android:allowBackup="false" android:label="ReelSharing"
-        android:icon="@drawable/ic_share" android:usesCleartextTraffic="false">
+    <application android:name=".ReelApp" android:allowBackup="false" android:label="ReelSharing"
+        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:usesCleartextTraffic="false">
         <!-- The full app. Keeps the MainActivity name so existing home-screen icons still work. -->
         <activity android:name=".MainActivity" android:exported="true"
             android:theme="@style/Theme.ReelSharing.App"
@@ -53,6 +53,10 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize" />
         <!-- Scores, the map of topics and Reel Wrapped (docs/profile.md). -->
+        <activity android:name=".SettingsActivity" android:exported="false"
+            android:theme="@style/Theme.ReelSharing.App" />
+        <activity android:name=".TodosActivity" android:exported="false"
+            android:theme="@style/Theme.ReelSharing.App" />
         <activity android:name=".ProfileActivity" android:exported="false"
             android:theme="@style/Theme.ReelSharing.App"
             android:configChanges="orientation|screenSize|keyboardHidden" />

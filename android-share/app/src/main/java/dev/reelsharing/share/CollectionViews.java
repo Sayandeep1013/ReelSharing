@@ -179,6 +179,69 @@ final class CollectionViews {
         Dialogs.show(activity, shown[0]);
     }
 
+    /** Several picked saves into one collection: an existing one, or a new name. */
+    static void pickMany(Activity activity, java.util.Collection<String> noteIds, Runnable changed) {
+        Vault vault = Vault.get(activity);
+        LinearLayout list = Sheet.column(activity, 8);
+        Dialog[] shown = new Dialog[1];
+        boolean[] done = {false};
+        JSONArray all = vault.collections();
+        for (int i = 0; i < all.length(); i++) {
+            JSONObject c = all.optJSONObject(i);
+            String id = c == null ? "" : c.optString("id");
+            if (id.isEmpty()) continue;
+            String known = field(c, "name");
+            TextView option = Sheet.text(activity, label(c), 15, Sheet.TEXT, Sheet.BOLD);
+            option.setPadding(Sheet.px(activity, 14), Sheet.px(activity, 12), Sheet.px(activity, 14), Sheet.px(activity, 12));
+            option.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 10), 0, 0));
+            option.setOnClickListener(v -> {
+                if (done[0]) return;
+                done[0] = true;
+                Dialogs.dismiss(shown[0]);
+                for (String noteId : noteIds) {
+                    JSONObject note = vault.note(noteId);
+                    if (note != null && !Vault.collectionIds(note).contains(id)) vault.addToCollection(noteId, id, known);
+                }
+                toast(activity, "Added to “" + shorten(label(c), 24) + "”");
+                changed.run();
+            });
+            list.addView(option);
+        }
+        EditText name = input(activity, "New collection, e.g. Goa trip");
+        name.setFilters(new InputFilter[]{new InputFilter.LengthFilter(MAX_NAME)});
+        Runnable make = () -> {
+            if (done[0]) return;
+            String typed = Vault.cleanName(name.getText().toString());
+            if (typed.isEmpty()) {
+                toast(activity, "Type a name for the collection.");
+                return;
+            }
+            done[0] = true;
+            Dialogs.dismiss(shown[0]);
+            for (String noteId : noteIds) fileUnder(activity, noteId, typed);
+            changed.run();
+        };
+        name.setOnEditorActionListener((v, actionId, event) -> {
+            make.run();
+            return true;
+        });
+        TextView add = Sheet.button(activity, "Add", true, v -> make.run());
+        LinearLayout content = Sheet.column(activity, 12);
+        if (list.getChildCount() > 0) {
+            ScrollView scroll = new ScrollView(activity);
+            scroll.addView(list);
+            content.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    Math.min(Sheet.px(activity, 300), Sheet.px(activity, 54) * list.getChildCount())));
+        }
+        content.addView(name);
+        content.addView(add);
+        shown[0] = new Sheet(activity).sticker("Collections", Sheet.SIGNAL)
+                .title(noteIds.size() == 1 ? "Add 1 save to a collection" : "Add " + noteIds.size() + " saves to a collection")
+                .view(content).link("Close", () -> { }).create();
+        withKeyboard(shown[0]);
+        Dialogs.show(activity, shown[0]);
+    }
+
     /** Add or take out, checked again now: a sync may have changed things since the picker opened. */
     private static void toggle(Activity activity, String noteId, String id, String name, boolean wasIn) {
         Vault vault = Vault.get(activity);

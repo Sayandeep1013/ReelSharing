@@ -107,7 +107,7 @@ final class GoogleSignIn {
                             done.cancelled();
                             return;
                         }
-                        Log.w(TAG, "Google sign-in sheet: " + e.getType() + ". Using the browser.");
+                        Log.w(TAG, "Google sign-in sheet: " + e.getClass().getSimpleName() + ". Using the browser.");
                         done.useBrowser();
                     }
                 });

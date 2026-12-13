@@ -290,6 +290,8 @@ class ReelEndToEnd(unittest.TestCase):
             p.start(); self.addCleanup(p.stop)
         p = patch.object(facts, "start_upgrade", return_value=0)  # tested in ReelFacts
         p.start(); self.addCleanup(p.stop)
+        p = patch.object(cover_backfill, "start", return_value=0)  # tested in tests/test_cover.py
+        p.start(); self.addCleanup(p.stop)
         self.work = tempfile.TemporaryDirectory()
         self.addCleanup(self.work.cleanup)
         self.clip = pathlib.Path(self.work.name) / "fixture.mp4"
@@ -378,13 +380,40 @@ class ReelEndToEnd(unittest.TestCase):
         self.assertEqual(row["platform"], "instagram")
         media.assert_awaited_once()
 
+    def test_sharp_cover_is_kept_in_our_bucket(self):
+        # The platform's own cover, full size, copied into our bucket as soon as it is known.
+        from PIL import Image
+        self.fixture_providers()
+        thumb = "https://source.invalid/sharp.jpg"
+        asked = []
+
+        async def big_cover(url, path):
+            asked.append(url)
+            Image.new("RGB", (1080, 1920), (200, 80, 30)).save(path, "PNG")
+            return True
+
+        media = AsyncMock(return_value=(str(self.clip), {"title":"Fixture", "duration":6, "thumbnail":thumb, "platform":"instagram"}))
+        with patch.object(processor.downloader, "download_from_url", media), \
+                patch.object(processor.page_reader, "download_image", big_cover):
+            result = self.client.post("/process/url", headers=self.headers, params={"url":"https://www.instagram.com/reel/fixture9/"})
+        nid = result.json()["note_id"]
+        kept = f"https://storage.invalid/{nid}/cover.jpg"
+        row = self.assert_completed_note(result, source_thumbnail=kept)
+        self.assertEqual(asked, [thumb])
+        self.assertEqual(row["metadata"]["source_thumbnail"], thumb)
+        with Image.open(__import__("io").BytesIO(self.db.uploaded[f"{nid}/cover.jpg"])) as img:
+            self.assertEqual(img.size, (1080, 1920))
+            self.assertEqual(img.format, "JPEG")
+
     def test_youtube_caption_path_skips_downloader(self):
         self.fixture_providers()
         link = "https://youtu.be/AbCDef12345"
         thumb = "https://source.invalid/youtube.jpg"
         metadata = AsyncMock(return_value={"title":"Fixture captions", "thumbnail":thumb, "platform":"youtube"})
         segments = [{"text":"Add two apples.", "start":1, "end":2}]
+        no_cover = AsyncMock(return_value=False)   # offline: every cover link fails, the note keeps the source's
         with patch.object(processor.youtube, "get_metadata", metadata), \
+                patch.object(processor.page_reader, "download_image", no_cover), \
                 patch.object(processor.youtube, "YouTubeTranscriptApi") as captions, \
                 patch.object(processor.downloader, "download_from_url", new_callable=AsyncMock) as download:
             captions.return_value.fetch.return_value = [NS(text="Add two apples.", start=1, duration=1)]
@@ -395,6 +424,10 @@ class ReelEndToEnd(unittest.TestCase):
         result = self.client.get(f"/notes/{nid}", headers=self.headers).json()
         self.assertEqual(result["status"], "done")
         self.assertEqual(result["thumbnail_url"], thumb)
+        # Sharpest first: maxres, then sd, then what oEmbed gave.
+        self.assertEqual([c.args[0] for c in no_cover.await_args_list],
+                         ["https://i.ytimg.com/vi/AbCDef12345/maxresdefault.jpg",
+                          "https://i.ytimg.com/vi/AbCDef12345/sddefault.jpg", thumb])
         self.assertEqual(result["transcript"], segments)
         self.assertEqual(result["note_frames"], [])
         self.assertEqual(result["metadata"][DETAILS_KEY]["type"], "recipe")
@@ -417,6 +450,7 @@ class ReelEndToEnd(unittest.TestCase):
                     patch.object(processor.youtube, "YouTubeTranscriptApi") as captions, \
                     patch.object(processor.downloader, "download_from_url", new_callable=AsyncMock) as download, \
                     patch.object(processor.summarizer, "generate_structured_note", new_callable=AsyncMock) as llm, \
+                    patch.object(processor.page_reader, "download_image", AsyncMock(return_value=False)), \
                     patch.object(processor.page_reader, "read_page", new_callable=AsyncMock, return_value=None) as page:
                 meta.return_value = {"title":"Fixture", "thumbnail":thumb, "platform":"youtube"}
                 captions.return_value.fetch.side_effect = problem
@@ -724,7 +758,8 @@ class ReelFacts(unittest.TestCase):
             p = patch.object(module, "supabase", self.db)
             p.start(); self.addCleanup(p.stop)
         for module, name, value in ((facts, "PAUSE_S", 0), (facts.summarizer, "_complete", self.llm),
-                                    (collections, "start_backfill", lambda *a, **k: 0)):
+                                    (collections, "start_backfill", lambda *a, **k: 0),
+                                    (cover_backfill, "start", lambda *a, **k: 0)):
             p = patch.object(module, name, value)
             p.start(); self.addCleanup(p.stop)
         facts._upgrading.clear()
@@ -828,6 +863,8 @@ class LocalFirstSync(unittest.TestCase):
         p = patch.object(sync, "utcnow", lambda: self.db.clock)  # one clock for the server and the fake database
         p.start(); self.addCleanup(p.stop)
         p = patch.object(facts, "start_upgrade", return_value=0)  # tested in ReelFacts
+        p.start(); self.addCleanup(p.stop)
+        p = patch.object(cover_backfill, "start", return_value=0)  # tested in tests/test_cover.py
         p.start(); self.addCleanup(p.stop)
 
     def add_note(self, user="u1", **fields):
@@ -974,6 +1011,8 @@ class LivingCollections(unittest.TestCase):
         p = patch.object(sync, "utcnow", lambda: self.db.clock)
         p.start(); self.addCleanup(p.stop)
         p = patch.object(facts, "start_upgrade", return_value=0)  # tested in ReelFacts
+        p.start(); self.addCleanup(p.stop)
+        p = patch.object(cover_backfill, "start", return_value=0)  # tested in tests/test_cover.py
         p.start(); self.addCleanup(p.stop)
         collections._organizing.clear(); collections._organized.clear()  # per-process guards
         self.prompts = []
@@ -1392,7 +1431,7 @@ if __name__ == "__main__":
         from main import app
         from routes import memory, notes, process, sync
         from routes import collections as collections_routes
-        from services import ai_keys, collections, facts, processor
+        from services import ai_keys, collections, cover_backfill, facts, processor
         from services.content_details import DETAILS_KEY
 
         unittest.main(verbosity=2)

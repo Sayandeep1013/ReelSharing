@@ -179,6 +179,27 @@ So:
 * Older phones ignore `collection_id`; older servers don't send it, and the
   phone then changes nothing.
 
+## A share shows before the server answers (0.10.1)
+
+The share popup writes a row with a phone id (`local-<hash of the video key>`, status
+`pending`) into `notes` and posts a silent "Got it" notification, then closes. The row never
+goes into the outbox: the server doesn't know the id.
+
+- `ShareLinks.key()` turns every way of writing a video's link into one key
+  (`instagram:<shortcode>`, `youtube:<id>`, else host + path). The popup looks the key up
+  first: a save that is done or on its way is not sent again ("Already in your vault");
+  a server save that failed is retried.
+- `SaveJob` gets the server's `note_id` and `Vault.adoptShared()` turns the row into that save,
+  remembering `alias:<local id>` so a screen opened on the phone id finds it.
+- If the answer got lost, the row is marked `failed` ("Not sent yet"); when a pull brings a
+  server row with the same key, it replaces the phone's row.
+- Delete and Retry on a phone row are done on the phone (cancel or requeue the job). A row
+  deleted while its request was already out gets its server save deleted when the answer comes.
+- `SaveNotices` keeps one notification per share (id = `SaveJob.idFor(url)`), moved on after
+  every sync from the server's `status`/`status_message` to "Ready" with the cover. Steps use the
+  silent `saving` channel; "Ready" uses `ready` when that switch is on. `SyncJob` follows every
+  30 s for the first 10 minutes, then every minute.
+
 ## Code map
 
 | File | Role |

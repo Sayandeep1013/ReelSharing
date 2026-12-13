@@ -27,6 +27,8 @@ public final class SyncJob extends JobService {
     static final int FOLLOW = 0x52530002;
     static final int PERIODIC = 0x52530003;
     private static final long FOLLOW_EVERY_MS = 60_000;
+    private static final long FOLLOW_FAST_MS = 30_000;          // the first minutes: the notification keeps up
+    private static final long FOLLOW_FAST_FOR_MS = 10 * 60_000;
     private static final long FOLLOW_FOR_MS = 45 * 60_000;      // a stuck job is swept after 20 min server-side
     private static final long PERIODIC_MS = 3 * 60 * 60_000L;
     private static final String FOLLOW_SINCE = "follow_since";
@@ -101,6 +103,7 @@ public final class SyncJob extends JobService {
         ReelClient.FETCH.execute(() -> {
             boolean again = false;
             boolean followAgain = false;
+            long followDelay = FOLLOW_EVERY_MS;
             try {
                 ReelClient client = new ReelClient(app);
                 if (!client.hasSession()) return;
@@ -118,7 +121,9 @@ public final class SyncJob extends JobService {
                 }
                 if (id == FOLLOW) {
                     long since = app.getSharedPreferences("sync", MODE_PRIVATE).getLong(FOLLOW_SINCE, 0);
-                    followAgain = anyProcessing(vault.notes()) && System.currentTimeMillis() - since < FOLLOW_FOR_MS;
+                    long followed = System.currentTimeMillis() - since;
+                    followAgain = anyProcessing(vault.notes()) && followed < FOLLOW_FOR_MS;
+                    if (followed < FOLLOW_FAST_FOR_MS) followDelay = FOLLOW_FAST_MS;
                 }
             } catch (ReelClient.SignInRequired e) {
                 // Nothing to sync for a signed-out phone.
@@ -128,7 +133,7 @@ public final class SyncJob extends JobService {
             } finally {
                 jobFinished(params, again);
                 // Only after finishing: scheduling this job's id while it runs would cancel it.
-                if (followAgain) followLater(app, FOLLOW_EVERY_MS);
+                if (followAgain) followLater(app, followDelay);
             }
         });
         return true;

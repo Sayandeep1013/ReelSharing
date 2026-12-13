@@ -6,9 +6,13 @@ Groq's vision model frame by frame (services/openrouter.py).
 """
 import base64
 import asyncio
+import io
 import json
 import logging
 import re
+
+from PIL import Image
+
 from config import settings
 from services import ai_keys, openrouter, save_models
 
@@ -39,9 +43,25 @@ def split_reply(reply: str) -> tuple[str, str]:
     return text[:1500], scene
 
 
+# Frames are kept sharp for the app (720x1280 on a vertical reel), but a vision model is
+# paid per pixel and free tiers count tokens per minute: what it reads stays at the old size.
+VISION_MAX_SIDE = 768
+
+
 def _encode_image(image_path: str) -> str:
     with open(image_path, "rb") as f:
-        return base64.b64encode(f.read()).decode("utf-8")
+        data = f.read()
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            if max(img.size) > VISION_MAX_SIDE:
+                img = img.convert("RGB")
+                img.thumbnail((VISION_MAX_SIDE, VISION_MAX_SIDE), Image.LANCZOS)
+                out = io.BytesIO()
+                img.save(out, "JPEG", quality=85)
+                data = out.getvalue()
+    except Exception as exc:  # send the picture as it is rather than lose the frame
+        logger.warning("Frame not resized for vision: %s", type(exc).__name__)
+    return base64.b64encode(data).decode("utf-8")
 
 
 _TOGETHER_PROMPT = (

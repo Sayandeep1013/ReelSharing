@@ -28,6 +28,8 @@ final class Notices {
 
     /** After a sync: saves that were being summarised and now are done. Says so unless the app is open. */
     static synchronized void afterSync(Context context, JSONArray notes) {
+        // Saves shared from this phone have their own notification, moved on step by step.
+        Set<String> followed = SaveNotices.afterSync(context, notes);
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         Set<String> before = prefs.getStringSet(WAITING, new HashSet<>());
         Set<String> now = new HashSet<>();
@@ -37,6 +39,7 @@ final class Notices {
             JSONObject note = notes.optJSONObject(i);
             if (note == null) continue;
             String id = note.optString("id");
+            if (followed.contains(id)) continue;
             String status = note.optString("status");
             if (Labels.inProgress(status)) now.add(id);
             else if ("done".equals(status) && before.contains(id)) {

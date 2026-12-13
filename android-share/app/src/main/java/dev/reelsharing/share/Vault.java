@@ -122,7 +122,150 @@ final class Vault {
 
     JSONObject note(String id) {
         JSONArray rows = query("SELECT json FROM notes WHERE id = ?", new String[]{id});
+        if (rows.length() == 0 && isLocal(id)) {
+            // A screen opened on a just-shared link: the server has since given it its own id.
+            String server = meta(ALIAS + id);
+            if (server != null) rows = query("SELECT json FROM notes WHERE id = ?", new String[]{server});
+        }
         return rows.length() == 0 ? null : rows.optJSONObject(0);
+    }
+
+    // ── Shared links, on the phone before the server answers ──────────────
+    //
+    // A share shows in the vault at once as a row with a phone id ("local-…"), so you can see
+    // that the reel arrived even while Render wakes up. When the server takes the link the row
+    // becomes that save; if the answer got lost, the server's row replaces it on the next sync.
+
+    static final String LOCAL = "local-";
+    private static final String ALIAS = "alias:", DROPPED = "dropped:";
+
+    static boolean isLocal(String noteId) {
+        return noteId != null && noteId.startsWith(LOCAL);
+    }
+
+    /** The phone id of a shared link: the same for every way of writing the video's link. */
+    static String localId(String url) {
+        String key = ShareLinks.key(url);
+        return LOCAL + Integer.toHexString((key == null ? url : key).hashCode());
+    }
+
+    /** The save of this video already on the phone, whatever its state, or null. */
+    JSONObject findByUrl(String url) {
+        String key = ShareLinks.key(url);
+        String token = ShareLinks.keyToken(key);
+        if (key == null || token == null || token.length() < 3) return null;
+        String like = "%" + token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+        JSONArray rows = query("SELECT json FROM notes WHERE json LIKE ? ESCAPE '\\' ORDER BY created_at DESC",
+                new String[]{like});
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject note = rows.optJSONObject(i);
+            if (note != null && key.equals(ShareLinks.key(note.optString("original_url", null)))) return note;
+        }
+        return null;
+    }
+
+    /** A link was just shared: in the vault now, marked as on its way. */
+    void addShared(String url) {
+        try {
+            JSONObject note = new JSONObject()
+                    .put("id", localId(url))
+                    .put("original_url", url)
+                    .put("platform", ShareLinks.platform(url))
+                    .put("title", "")
+                    .put("status", "pending")
+                    .put("status_message", "Got it. Sending it to your vault…")
+                    .put("created_at", Times.iso(System.currentTimeMillis()))
+                    .put("user_state", "new");
+            putMeta(DROPPED + localId(url), null);
+            store(helper.getWritableDatabase(), note);
+        } catch (JSONException ignored) {
+            // Only plain strings go in.
+        }
+        VERSION.incrementAndGet();
+    }
+
+    /** The server took the link as {@code noteId}: the phone's row becomes that save. */
+    void adoptShared(String url, String noteId) {
+        String local = localId(url);
+        boolean dropped = meta(DROPPED + local) != null;
+        SQLiteDatabase db = helper.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            JSONObject row = note(local);
+            db.delete("notes", "id = ?", new String[]{local});
+            if (row != null && !dropped && note(noteId) == null) {
+                row.put("id", noteId).put("status_message", "Saved. Waiting for its turn…");
+                store(db, row);
+            }
+            putMeta(db, ALIAS + local, noteId);
+            putMeta(db, DROPPED + local, null);
+            db.setTransactionSuccessful();
+        } catch (JSONException ignored) {
+            // Only plain strings go in.
+        } finally {
+            db.endTransaction();
+        }
+        VERSION.incrementAndGet();
+        // Deleted on the phone while it was on its way: delete what the server made of it too.
+        if (dropped) delete(noteId);
+    }
+
+    /** The link may not have reached the server: the row says so and offers Retry. */
+    void failShared(String url, String message) {
+        JSONObject row = note(localId(url));
+        if (row == null || !isLocal(row.optString("id"))) return;
+        try {
+            row.put("status", "failed").put("status_message", "Not sent yet").put("error_message", message);
+            store(helper.getWritableDatabase(), row);
+        } catch (JSONException ignored) {
+            // Only plain strings go in.
+        }
+        VERSION.incrementAndGet();
+    }
+
+    /** The link was never sent (signed out): no row for it. */
+    void dropShared(String url) {
+        helper.getWritableDatabase().delete("notes", "id = ?", new String[]{localId(url)});
+        VERSION.incrementAndGet();
+    }
+
+    /** Delete and Retry on a row the server doesn't know yet: handled here, never uploaded. */
+    private void changeShared(String type, String noteId) {
+        JSONObject row = note(noteId);
+        if (row == null || !isLocal(row.optString("id"))) {
+            // Became a server save meanwhile: do it to that save instead.
+            if (row != null) change(type, row.optString("id"), new JSONObject());
+            return;
+        }
+        String url = row.optString("original_url");
+        if ("delete".equals(type)) {
+            helper.getWritableDatabase().delete("notes", "id = ?", new String[]{noteId});
+            SaveJob.cancel(context, url);
+            // It may already be on its way: when the server's answer comes, that save is deleted too.
+            putMeta(DROPPED + noteId, "1");
+        } else if ("retry".equals(type)) {
+            SaveJob.Queued queued = SaveJob.enqueue(context, url);
+            if (queued == SaveJob.Queued.FAILED) return;
+            addShared(url);
+            SaveNotices.gotIt(context, url);
+        }
+        VERSION.incrementAndGet();
+    }
+
+    /** Phone ids of shared links still waiting, by video key. */
+    private java.util.Map<String, String> waitingShares(SQLiteDatabase db) {
+        java.util.Map<String, String> out = new java.util.HashMap<>();
+        try (Cursor c = db.rawQuery("SELECT id, json FROM notes WHERE id LIKE 'local-%'", null)) {
+            while (c.moveToNext()) {
+                try {
+                    String key = ShareLinks.key(new JSONObject(c.getString(1)).optString("original_url", null));
+                    if (key != null) out.put(key, c.getString(0));
+                } catch (JSONException ignored) {
+                    // A row is always written from valid JSON.
+                }
+            }
+        }
+        return out;
     }
 
     /** True once the vault has been downloaded at least once on this phone. */
@@ -503,6 +646,11 @@ final class Vault {
     }
 
     private void change(String type, String noteId, JSONObject args) {
+        if (isLocal(noteId)) {
+            // Only Delete and Retry make sense before the server has the link.
+            if ("delete".equals(type) || "retry".equals(type)) changeShared(type, noteId);
+            return;
+        }
         SQLiteDatabase db = helper.getWritableDatabase();
         db.beginTransaction();
         try {
@@ -712,9 +860,17 @@ final class Vault {
                 JSONArray collections = page.optJSONArray("collections");
                 if (collections != null) putCollections(db, rebaseCollections(collections));
                 JSONArray rows = page.optJSONArray("notes");
+                java.util.Map<String, String> shares = waitingShares(db);
                 for (int i = 0; rows != null && i < rows.length(); i++) {
                     JSONObject row = rows.optJSONObject(i);
-                    if (row != null) storeServerRow(db, row);
+                    if (row == null) continue;
+                    storeServerRow(db, row);
+                    // A link shared from this phone whose answer got lost: the server's row replaces it.
+                    String local = shares.isEmpty() ? null : shares.remove(ShareLinks.key(row.optString("original_url", null)));
+                    if (local != null) {
+                        db.delete("notes", "id = ?", new String[]{local});
+                        putMeta(db, ALIAS + local, row.optString("id"));
+                    }
                 }
                 db.setTransactionSuccessful();
             } finally {

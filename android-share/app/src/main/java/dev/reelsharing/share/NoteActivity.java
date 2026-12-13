@@ -169,6 +169,8 @@ public final class NoteActivity extends Activity {
                         finish();
                         return;
                     }
+                    // Opened on a just-shared link: it has its server id now.
+                    noteId = fresh.optString("id", noteId);
                     // A rename or delete of one of its collections changes the chips, not the save.
                     if (note == null || !fresh.toString().equals(note.toString()) || !freshChips.equals(chips)) {
                         note = fresh;

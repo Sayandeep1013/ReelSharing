@@ -3,6 +3,7 @@ package dev.reelsharing.share;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.ClipData;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
@@ -172,18 +173,55 @@ public final class ShareActivity extends Activity {
 
     /** Hand the link to a background job and get out of the way. */
     private void save(String url) {
-        SaveJob.Queued queued = SaveJob.enqueue(getApplicationContext(), url);
+        Context app = getApplicationContext();
+        // Shared it before? The phone knows at once: no second save, and you're told so.
+        Vault vault = Vault.get(app);
+        JSONObject existing = vault.findByUrl(url);
+        if (existing != null && alreadyHave(vault, existing, url)) return;
+        SaveJob.Queued queued = SaveJob.enqueue(app, url);
         if (queued == SaveJob.Queued.FAILED) {
             showEnd("Couldn't start the save", "Share the link to ReelSharing again in a moment.");
             return;
         }
         client.discardReturnShare(url); // the job owns the link now
         sharedLink = null;
-        Toast.makeText(getApplicationContext(), queued == SaveJob.Queued.ALREADY_SAVING
-                ? "Already saving this one" : "Saving to ReelSharing. Keep scrolling.", Toast.LENGTH_SHORT).show();
+        if (queued == SaveJob.Queued.STARTED) {
+            // In the vault and in the shade right now, before the server has answered.
+            vault.addShared(url);
+            SaveNotices.gotIt(app, url);
+        }
+        Toast.makeText(app, queued == SaveJob.Queued.ALREADY_SAVING
+                ? "Already saving this one" : "Got it ✓ Keep scrolling.", Toast.LENGTH_SHORT).show();
         // Nothing may stop a share: no sheet, no permission prompt (the full app asks for
         // notifications instead), no close animation. You're back in the feed at once.
         finishQuietly();
+    }
+
+    /**
+     * This video is already in the vault. Done or on its way: say so and close. Failed on the
+     * server: try it again. Returns false when it should be sent as a new save.
+     */
+    private boolean alreadyHave(Vault vault, JSONObject existing, String url) {
+        String id = existing.optString("id");
+        String status = existing.optString("status");
+        String message;
+        if ("done".equals(status)) {
+            message = "Already in your vault: " + Labels.title(existing);
+        } else if (Labels.inProgress(status)) {
+            message = "Already saving this one. Keep scrolling.";
+        } else if (!Vault.isLocal(id)) {
+            vault.retry(id);
+            SyncJob.follow(getApplicationContext());
+            SaveNotices.track(getApplicationContext(), url, id, "Trying it again.");
+            message = "This one failed before. Trying it again.";
+        } else {
+            return false;   // never reached the server: send it now
+        }
+        client.discardReturnShare(url);
+        sharedLink = null;
+        Toast.makeText(getApplicationContext(), message, Toast.LENGTH_SHORT).show();
+        finishQuietly();
+        return true;
     }
 
     /** Close without a window animation, so nothing flickers over the app you shared from. */

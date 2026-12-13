@@ -2,25 +2,25 @@
 
 The ReelSharing Android app: your vault in your pocket, plus **Save to ReelSharing** in Android's Share menu. It uses the same Google account, vault and processing server as the [web app](https://reel-sharing.vercel.app). It does not run an Instagram bot or read your DMs.
 
-**Current version: 0.9.0.** [Download the latest signed APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest).
+**Current version: 0.10.0.** [Download the signed APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest/download/ReelSharing-android.apk) · [release notes](https://github.com/Sayandeep1013/ReelSharing/releases/latest).
 
-![Vault, a save, the share popup and delete](../screenshots/readme/android-overview.png)
+![Home with the card pile, collections, Saves, Ask and You](../screenshots/readme/android-overview.png)
 
 ## Using it
 
-**Opening the app from its icon** shows the full vault in the Darkroom look (near-black, warm off-white, one orange accent):
+**Opening the app from its icon** shows the full vault in the Darkroom look (near-black, warm off-white, one accent colour you pick in Settings). Four tabs sit in the bottom bar:
 
-- A headline recap: what's new since your last visit, how many things are left to try or do, and older saves you never opened.
-- **What to do next.** Open to-dos across all your saves. Tick one right there.
-- **Ask your saves**: a chat that answers from your saves and can add to-dos, set reminders and file saves, with Undo. See [docs/ai-chat.md](../docs/ai-chat.md).
-- **Reminders**: set one on any save. It arrives as a notification, and stays on the home screen once its time has passed.
-- **Every save** with its cover, platform, category and intent. Filter by Active, New, Done or All. Tap ↻ to refresh. The ⋯ menu has *Open on the web*, *Check for updates* and *Sign out*.
-- **Tap a save** for its cover, summary, key points and to-dos. Tick, untick or add to-dos, then *Open original*, *Mark as done* or *Archive*. A failed save explains why in plain words and offers *Retry this link*.
-- **Delete a save** by long-pressing it in the list, or with *Delete this save* at the bottom of a save. The app asks first. Deleting removes the note, its frames and stored images, and drops it from your to-dos, reminders and recap. It can't be undone.
+- **Home.** A headline recap, then your open saves dealt as a pile of cards: swipe right for done, left for later, up to be reminded, or use the buttons. Undo is a tap away. Below it, **Next up** (open to-dos you can tick in place) and your **collections**, each a fan of its covers. Press a fan and it spreads; the dashed one sorts saves into collections from a sentence you type.
+- **Saves.** Every save as a cover, two, three or four across, or as a list. Filter by All, New or Done, sort, and search. Hold a cover to peek: its frames flip by, and from there you can mark it done, set a reminder, put it in a collection or delete it. The tick picks several at once.
+- **Ask.** A chat that answers from your saves and can add to-dos, set reminders and file saves, with Undo. Earlier chats are kept on the phone and in your account, grouped by day and searchable. See [docs/ai-chat.md](../docs/ai-chat.md).
+- **You.** A map of what you're into, Reel Wrapped (your month as a story) and what the chat remembers about you. See [docs/profile.md](../docs/profile.md).
+- **The menu** (top right) has to-dos, reminders, collections, earlier chats, Reel Wrapped, *Open on the web* and **Settings**: accent colour, the tab it opens on, what each swipe does, vibration, notifications, AI keys, syncing, updates and sign out.
+- **Tap a save** for its cover, summary, key points and to-dos. Tick, untick or add to-dos, then open the original or mark it done. A failed save explains why in plain words and offers to retry the link.
+- **Deleting a save** asks first, then removes the note, its frames and stored images, and drops it from your to-dos, reminders and recap. It can't be undone.
 
 **Sharing from another app:**
 
-1. Open ReelSharing once and sign in with the same Google account as your web vault. Sign-in opens in a browser tab and returns to the app when you're done.
+1. Open ReelSharing once and sign in with the same Google account as your web vault. Google's account sheet opens inside the app; if it can't, sign-in opens in a browser tab and returns to the app when you're done.
 2. In Instagram, YouTube or Reddit, tap **Share** and choose the phone's system share sheet. If Instagram shows its own friends list first, use its **Share to…** option.
 3. Pick **Save to ReelSharing**. You stay in the app you were browsing: a toast says it's saving, and the save runs in the background (`SaveJob`, a JobScheduler job that waits for a network and survives the API's cold start). A notification says **Saved to your vault**, or asks you to check the vault if the outcome is unknown. A failed save is never resent automatically, so a link can't be saved twice. On Android 13+ the first share asks once for notification permission. If you're signed out, the popup asks you to sign in first, then saves that same link.
 4. The save shows up in your vault as *Saving…* and fills in within a minute or two. "Queued" only means the server got the link, not that processing worked.
@@ -30,7 +30,7 @@ Nothing gets saved without that tap, so other apps can't add things to your vaul
 ## Configure and build
 
 - Android SDK Platform 35, Gradle 8.11.1 and JDK 17. Runs on Android 6 or later.
-- Restore the same Supabase project and FastAPI deployment used by the website. In Supabase **Authentication → URL Configuration → Redirect URLs**, add exactly `dev.reelsharing.share://auth/callback`. Keep the web site URL and existing Google OAuth configuration unchanged. Android uses the existing Supabase Google OAuth provider in the system browser with a PKCE code exchange, not a native Google credential or embedded WebView.
+- Restore the same Supabase project and FastAPI deployment used by the website. In Supabase **Authentication → URL Configuration → Redirect URLs**, add exactly `dev.reelsharing.share://auth/callback`. Keep the web site URL and existing Google OAuth configuration unchanged. Android signs in with Google's account sheet (Credential Manager) when the build has `REELSHARING_GOOGLE_CLIENT_ID`, the Google Cloud web client id Supabase checks tokens against. Without it, or when the sheet isn't available, it uses the Supabase Google OAuth provider in the system browser with a PKCE code exchange. It never uses an embedded WebView.
 - Build with these three values (or Gradle properties of the same names). The Supabase value is a **publishable or legacy anon key**, never a service role, secret key, or Google client secret. Use HTTPS origins with no trailing route.
 
 ```sh

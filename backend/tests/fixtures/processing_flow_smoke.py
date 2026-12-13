@@ -290,6 +290,8 @@ class ReelEndToEnd(unittest.TestCase):
             p.start(); self.addCleanup(p.stop)
         p = patch.object(facts, "start_upgrade", return_value=0)  # tested in ReelFacts
         p.start(); self.addCleanup(p.stop)
+        p = patch.object(cover_backfill, "start", return_value=0)  # tested in tests/test_cover.py
+        p.start(); self.addCleanup(p.stop)
         self.work = tempfile.TemporaryDirectory()
         self.addCleanup(self.work.cleanup)
         self.clip = pathlib.Path(self.work.name) / "fixture.mp4"
@@ -756,7 +758,8 @@ class ReelFacts(unittest.TestCase):
             p = patch.object(module, "supabase", self.db)
             p.start(); self.addCleanup(p.stop)
         for module, name, value in ((facts, "PAUSE_S", 0), (facts.summarizer, "_complete", self.llm),
-                                    (collections, "start_backfill", lambda *a, **k: 0)):
+                                    (collections, "start_backfill", lambda *a, **k: 0),
+                                    (cover_backfill, "start", lambda *a, **k: 0)):
             p = patch.object(module, name, value)
             p.start(); self.addCleanup(p.stop)
         facts._upgrading.clear()
@@ -860,6 +863,8 @@ class LocalFirstSync(unittest.TestCase):
         p = patch.object(sync, "utcnow", lambda: self.db.clock)  # one clock for the server and the fake database
         p.start(); self.addCleanup(p.stop)
         p = patch.object(facts, "start_upgrade", return_value=0)  # tested in ReelFacts
+        p.start(); self.addCleanup(p.stop)
+        p = patch.object(cover_backfill, "start", return_value=0)  # tested in tests/test_cover.py
         p.start(); self.addCleanup(p.stop)
 
     def add_note(self, user="u1", **fields):
@@ -1006,6 +1011,8 @@ class LivingCollections(unittest.TestCase):
         p = patch.object(sync, "utcnow", lambda: self.db.clock)
         p.start(); self.addCleanup(p.stop)
         p = patch.object(facts, "start_upgrade", return_value=0)  # tested in ReelFacts
+        p.start(); self.addCleanup(p.stop)
+        p = patch.object(cover_backfill, "start", return_value=0)  # tested in tests/test_cover.py
         p.start(); self.addCleanup(p.stop)
         collections._organizing.clear(); collections._organized.clear()  # per-process guards
         self.prompts = []
@@ -1424,7 +1431,7 @@ if __name__ == "__main__":
         from main import app
         from routes import memory, notes, process, sync
         from routes import collections as collections_routes
-        from services import ai_keys, collections, facts, processor
+        from services import ai_keys, collections, cover_backfill, facts, processor
         from services.content_details import DETAILS_KEY
 
         unittest.main(verbosity=2)

@@ -9,6 +9,7 @@ links expire (Instagram's CDN links stop working after a while).
 So: pick the largest cover the source offers, save it as JPEG in our own bucket
 (``frames/<note_id>/cover.jpg``) and point ``notes.thumbnail_url`` at that copy.
 """
+import asyncio
 import logging
 import os
 
@@ -52,11 +53,11 @@ def candidates(platform: str, thumbnail: str | None, video_id: str | None = None
     return [u for u in out if not (u in seen or seen.add(u))]
 
 
-def to_cover_jpeg(src: str, dst: str) -> bool:
-    """Re-encode as a sharp JPEG; False for pictures too small to be a real cover."""
+def to_cover_jpeg(src: str, dst: str, min_width: int = MIN_WIDTH) -> bool:
+    """Re-encode as a sharp JPEG; False for pictures narrower than ``min_width``."""
     try:
         with Image.open(src) as img:
-            if img.width < MIN_WIDTH:
+            if img.width < min_width:
                 return False
             img = img.convert("RGB")
             if max(img.size) > MAX_SIDE:
@@ -68,7 +69,8 @@ def to_cover_jpeg(src: str, dst: str) -> bool:
         return False
 
 
-async def store(note_id: str, links: list[str], work_dir: str, upload) -> str | None:
+async def store(note_id: str, links: list[str], work_dir: str, upload,
+                min_width: int = MIN_WIDTH) -> str | None:
     """
     Download the first link that gives a real picture and keep it in our bucket.
     ``upload(storage_path, local_path) -> public_url | None`` does the storage write.
@@ -79,10 +81,35 @@ async def store(note_id: str, links: list[str], work_dir: str, upload) -> str | 
     for link in links:
         if not await page_reader.download_image(link, raw):
             continue
-        if not to_cover_jpeg(raw, jpeg):
+        if not to_cover_jpeg(raw, jpeg, min_width):
             continue
         url = await upload(f"{note_id}/{COVER_NAME}", jpeg)
         if url:
             logger.info("[%s] Cover kept (%s)", note_id[:8], link.split("?")[0][-60:])
             return url
     return None
+
+
+def uploader(client_of):
+    """
+    An ``upload(storage_path, local_path) -> public_url | None`` for :func:`store` that writes
+    to the public frames bucket. ``client_of()`` gives the Supabase client at call time, so
+    tests that swap a module's client are followed.
+    """
+    async def upload(storage_path: str, path: str) -> str | None:
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+            bucket = client_of().storage.from_("frames")
+            await asyncio.to_thread(lambda: bucket.upload(
+                storage_path, data, file_options={"content-type": "image/jpeg", "upsert": "true"}))
+            return bucket.get_public_url(storage_path)
+        except Exception as e:
+            logger.error("✗ Upload FAILED (%s, path=%s): %s", storage_path, path, e)
+            return None
+    return upload
+
+
+def is_kept(thumbnail_url: str | None) -> bool:
+    """True when the note already points at a cover kept in our bucket."""
+    return isinstance(thumbnail_url, str) and thumbnail_url.endswith("/" + COVER_NAME)

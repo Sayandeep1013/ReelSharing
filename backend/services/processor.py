@@ -64,20 +64,8 @@ def _step_done(note_id: str, label: str, t0: float):
     logger.info("[%s] ✓  %s  (%.1fs)", note_id[:8], label, time.monotonic() - t0)
 
 
-async def _upload_jpeg(storage_path: str, path: str) -> str | None:
-    """Put a JPEG in the public frames bucket; its public URL, or None."""
-    try:
-        with open(path, "rb") as f:
-            data = f.read()
-        await _db(lambda: supabase.storage.from_("frames").upload(
-            storage_path,
-            data,
-            file_options={"content-type": "image/jpeg", "upsert": "true"},
-        ))
-        return supabase.storage.from_("frames").get_public_url(storage_path)
-    except Exception as e:
-        logger.error("✗ Upload FAILED (%s, path=%s): %s", storage_path, path, e)
-        return None
+# Put a JPEG in the public frames bucket; its public URL, or None.
+_upload_jpeg = cover.uploader(lambda: supabase)
 
 
 async def _upload_frame_to_storage(note_id: str, frame: dict) -> dict:

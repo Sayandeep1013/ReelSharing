@@ -158,6 +158,26 @@ def _download_sync(url: str, output_dir: str) -> tuple[str, dict]:
     return video_path, metadata
 
 
+def _thumbnail_sync(url: str) -> str:
+    opts = {
+        "quiet": True, "no_warnings": True, "noplaylist": True, "skip_download": True,
+        "extractor_args": {"youtube": {"player_client": ["tv_embedded", "android"]}},
+    }
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False) or {}
+    return cover.best_thumbnail(info)
+
+
+async def fetch_thumbnail(url: str) -> str:
+    """The largest cover the platform lists for a link, without downloading the video; "" if it won't say."""
+    loop = asyncio.get_event_loop()
+    try:
+        return await loop.run_in_executor(_executor, _thumbnail_sync, url)
+    except Exception as e:
+        logger.info("No cover from yt-dlp for %s: %s", url, type(e).__name__)
+        return ""
+
+
 async def download_from_url(url: str, output_dir: str) -> tuple[str, dict]:
     loop = asyncio.get_event_loop()
     return await loop.run_in_executor(_executor, _download_sync, url, output_dir)

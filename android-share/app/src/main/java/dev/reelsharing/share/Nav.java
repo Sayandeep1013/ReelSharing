@@ -42,6 +42,7 @@ final class Nav {
             cell.setSelected(on);
             final String target = tab[0];
             cell.setOnClickListener(v -> go(activity, target));
+            Motion.press(cell, 0.9f);
             bar.addView(cell, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         }
         View rule = new View(activity);
@@ -54,7 +55,7 @@ final class Nav {
         return box;
     }
 
-    /** Switch tabs without a slide: it should feel like one screen changing, not a new page. */
+    /** Switch tabs with a cross-fade, not a slide: it should feel like one screen changing, not a new page. */
     static void go(Activity from, String tab) {
         if (from instanceof MainActivity && !YOU.equals(tab)) {
             ((MainActivity) from).show(tab);
@@ -66,10 +67,10 @@ final class Nav {
                 : new Intent(from, MainActivity.class).putExtra(EXTRA_TAB, tab)
                         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         from.startActivity(intent);
-        from.overridePendingTransition(0, 0);
+        from.overridePendingTransition(R.anim.tab_in, R.anim.tab_out);   // a quick cross-fade, not a slide
         if (from instanceof ProfileActivity) {
             from.finish();
-            from.overridePendingTransition(0, 0);
+            from.overridePendingTransition(R.anim.tab_in, R.anim.tab_out);
         }
     }
 }

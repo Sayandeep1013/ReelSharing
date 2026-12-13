@@ -3,6 +3,11 @@ package dev.reelsharing.share;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.TransitionDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.LruCache;
@@ -27,6 +32,9 @@ import javax.net.ssl.HttpsURLConnection;
 final class Images {
     private static final int MAX_BYTES = 6 * 1024 * 1024;
     private static final long DISK_BUDGET = 40L * 1024 * 1024;   // covers kept for instant, offline opens
+    /** How long a cover takes to fade in the first time it shows. */
+    private static final int FADE_MS = 200;
+
     private static final LruCache<String, Bitmap> CACHE =
             new LruCache<String, Bitmap>((int) (Runtime.getRuntime().maxMemory() / 1024 / 8)) {
                 @Override protected int sizeOf(String key, Bitmap value) {
@@ -61,7 +69,17 @@ final class Images {
             Bitmap bitmap = data == null ? null : decode(url, data, targetPx);
             if (bitmap != null) remember(url, bitmap);
             MAIN.post(() -> {
-                if (bitmap != null && url.equals(view.getTag())) view.setImageBitmap(bitmap);
+                if (bitmap == null || !url.equals(view.getTag())) return;
+                if (hit != null) {   // a sharper copy of what's showing: swap it in place
+                    view.setImageBitmap(bitmap);
+                    return;
+                }
+                // First time on screen: fade the picture in rather than popping it in.
+                TransitionDrawable fade = new TransitionDrawable(new Drawable[]{
+                        new ColorDrawable(Color.TRANSPARENT), new BitmapDrawable(view.getResources(), bitmap)});
+                fade.setCrossFadeEnabled(true);
+                view.setImageDrawable(fade);
+                fade.startTransition(FADE_MS);
             });
         });
     }

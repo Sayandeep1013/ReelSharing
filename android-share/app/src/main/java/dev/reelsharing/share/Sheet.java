@@ -138,7 +138,7 @@ final class Sheet {
                 shape(primary ? SIGNAL : Color.TRANSPARENT, px(context, 12),
                         primary ? 0 : px(context, 1), LINE), null));
         button.setOnClickListener(click);
-        return button;
+        return Motion.press(button);
     }
 
     /** A press shows as a soft light patch, clipped to these corners. */
@@ -238,6 +238,7 @@ final class Sheet {
             window.setGravity(Gravity.BOTTOM);
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             window.setDimAmount(0.6f);
+            window.setWindowAnimations(R.style.SheetMotion);
         }
         return dialog;
     }
@@ -358,6 +359,7 @@ final class Sheet {
             row.setOnClickListener(null); // no double submits while saving
             done[0] = !done[0];
             paint.run();
+            if (done[0]) Motion.pop(box);
             onToggle.run(done[0], () -> {
                 done[0] = !done[0];
                 paint.run();

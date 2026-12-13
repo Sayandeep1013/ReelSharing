@@ -535,6 +535,7 @@ final class CollectionViews {
         chip.setBackground(Sheet.shape(signal ? 0 : Sheet.SURFACE, Sheet.px(activity, 20), Sheet.px(activity, 1),
                 signal ? Sheet.SIGNAL : Sheet.LINE));
         chip.setOnClickListener(click);
+        Motion.press(chip);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.rightMargin = Sheet.px(activity, 8);

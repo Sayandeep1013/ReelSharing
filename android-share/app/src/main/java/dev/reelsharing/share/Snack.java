@@ -48,7 +48,7 @@ final class Snack {
         bar.setAlpha(0f);
         bar.setTranslationY(Sheet.px(activity, 16));
         content.addView(bar, params);
-        bar.animate().alpha(1f).translationY(0).setDuration(180).start();
+        bar.animate().alpha(1f).translationY(0).setDuration(320).setInterpolator(Motion.SPRING).start();
         current = bar;
         hide = Snack::dismiss;
         MAIN.postDelayed(hide, undo == null ? 2500 : 5000);
@@ -59,6 +59,12 @@ final class Snack {
         hide = null;
         View bar = current;
         current = null;
-        if (bar != null && bar.getParent() instanceof ViewGroup) ((ViewGroup) bar.getParent()).removeView(bar);
+        if (bar == null || !(bar.getParent() instanceof ViewGroup)) return;
+        // Sink and fade away instead of vanishing.
+        bar.animate().cancel();
+        bar.animate().alpha(0f).translationY(Sheet.px(bar.getContext(), 12)).setDuration(160).setInterpolator(Motion.OUT)
+                .withEndAction(() -> {
+                    if (bar.getParent() instanceof ViewGroup) ((ViewGroup) bar.getParent()).removeView(bar);
+                }).start();
     }
 }

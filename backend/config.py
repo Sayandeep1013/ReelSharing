@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -50,6 +52,18 @@ class Settings(BaseSettings):
     @classmethod
     def _replace_retired(cls, value: str) -> str:
         return RETIRED_GROQ_MODELS.get(value.strip(), value.strip())
+
+    # Muse Ember on OpenRouter while it is free (services/openrouter.py, docs/openrouter-free.md).
+    # No key = off. Groq stays the fallback and still transcribes. Off by itself after
+    # openrouter_until: Meta's $0 window ends 11:59 pm PT on Dec 15, 2026.
+    openrouter_api_key: str = ""
+    openrouter_model: str = "meta/muse-ember-1.1:free"
+    openrouter_until: datetime = datetime(2026, 12, 16, 7, 59, tzinfo=timezone.utc)
+
+    @field_validator("openrouter_until")
+    @classmethod
+    def _utc(cls, value: datetime) -> datetime:
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
     # Frontend origin (for CORS)
     frontend_url: str = "http://localhost:3000"

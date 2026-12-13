@@ -81,7 +81,7 @@ final class TodoRows {
                 Vault.get(activity).setActionDone(item.noteId(), item.actionId(), false);
                 changed.run();
             });
-            frame.postDelayed(changed, 600);   // let the tick show first
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(changed, 600);   // let the tick show first
         };
         tick.setOnClickListener(v -> { tick.setOnClickListener(null); finish.run(); });
         top.setOnClickListener(v -> NoteActivity.open(activity, item.noteId()));

@@ -34,6 +34,7 @@ final class CardStack {
     private final FrameLayout deck;
     private final List<JSONObject> saves = new ArrayList<>();
     private boolean busy;
+    private int cardHeight;
 
     private CardStack(Activity activity, Runnable changed) {
         this.activity = activity;
@@ -53,6 +54,7 @@ final class CardStack {
         int width = activity.getResources().getDisplayMetrics().widthPixels - Sheet.px(activity, 40);
         int height = Math.min(Math.round(width * 1.12f), Math.round(activity.getResources().getDisplayMetrics().heightPixels * 0.52f));
         stack.deck.setPadding(0, Sheet.px(activity, 26), 0, 0);
+        stack.cardHeight = height;
         box.addView(stack.deck, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height + Sheet.px(activity, 26)));
         box.addView(stack.buttons());
         stack.draw();
@@ -103,6 +105,7 @@ final class CardStack {
         b.addView(Icons.view(activity, icon, color, 20), new LinearLayout.LayoutParams(Sheet.px(activity, 20), Sheet.px(activity, 20)));
         TextView words = Sheet.text(activity, name, 12, color, main ? Sheet.BOLD : Sheet.BODY);
         words.setPadding(0, Sheet.px(activity, 4), 0, 0);
+        words.setGravity(Gravity.CENTER_HORIZONTAL);
         b.addView(words);
         b.setContentDescription(name);
         b.setOnClickListener(v -> { if (!busy) click.onClick(v); });
@@ -124,7 +127,8 @@ final class CardStack {
 
     /** z = 0 on top; behind it each card sits a little higher and smaller, tilted. */
     private void pose(View card, float z) {
-        card.setTranslationY(-z * Sheet.px(activity, 13));
+        // Scaling shrinks towards the middle, so lift each card by that too: its top edge shows above the one in front.
+        card.setTranslationY(-z * (Sheet.px(activity, 12) + cardHeight * 0.03f));
         card.setScaleX(1 - z * 0.06f);
         card.setScaleY(1 - z * 0.06f);
         card.setRotation(z <= 0 ? 0 : z > 1 ? 1.4f : -1.2f * z);
@@ -249,7 +253,7 @@ final class CardStack {
                         for (int i = 0; i < deck.getChildCount() - 1; i++) {
                             View b = deck.getChildAt(i);
                             int z = deck.getChildCount() - 1 - i;
-                            b.animate().translationY(-z * Sheet.px(activity, 13)).scaleX(1 - z * 0.06f).scaleY(1 - z * 0.06f)
+                            b.animate().translationY(-z * (Sheet.px(activity, 12) + cardHeight * 0.03f)).scaleX(1 - z * 0.06f).scaleY(1 - z * 0.06f)
                                     .rotation(z > 1 ? 1.4f : -1.2f * z).setDuration(200).start();
                         }
                     }

@@ -94,6 +94,35 @@ public final class ScreensTest {
             settle();
             draw(main, "tab-" + tab);
         }
+        Look.setColumns(context, 2);
+        main.show(Nav.SAVES);
+        settle();
+        draw(main, "saves-2-across");
+        Look.setColumns(context, 0);
+        main.show(Nav.SAVES);
+        settle();
+        draw(main, "saves-list");
+        Look.setColumns(context, 3);
+        main.show(Nav.SAVES);
+        settle();
+        View select = described(main.getWindow().getDecorView(), "Select saves");
+        assertNotNull(select);
+        select.performClick();
+        settle();
+        View cover = described(main.getWindow().getDecorView(), "Why this landing page converts");
+        assertNotNull(cover);
+        cover.performClick();
+        settle();
+        assertNotNull("picked", described(main.getWindow().getDecorView(), "Why this landing page converts. Picked"));
+        draw(main, "saves-select");
+        Field grid = MainActivity.class.getDeclaredField("grid");
+        grid.setAccessible(true);
+        main.onBackPressed();   // stops picking
+        settle();
+        SavesGrid.peek(main, vault.notes().getJSONObject(0), (SavesGrid.Host) grid.get(main));
+        settle();
+        drawView(org.robolectric.shadows.ShadowDialog.getLatestDialog().getWindow().getDecorView(), "saves-peek");
+        org.robolectric.shadows.ShadowDialog.getLatestDialog().dismiss();
         main.show(Nav.HOME);
         settle();
         assertNotNull("the pile is on Home, unopened saves first", described(main.getWindow().getDecorView(), "A type scale that always works. Never opened"));

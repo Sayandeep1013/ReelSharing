@@ -33,6 +33,7 @@ final class Nav {
             cell.addView(icon, new LinearLayout.LayoutParams(Sheet.px(activity, 22), Sheet.px(activity, 22)));
             TextView name = Sheet.text(activity, tab[2], 11, on ? Sheet.TEXT : Sheet.MUTED, on ? Sheet.BOLD : Sheet.BODY);
             name.setPadding(0, Sheet.px(activity, 3), 0, 0);
+            name.setGravity(Gravity.CENTER_HORIZONTAL);
             cell.addView(name);
             cell.setContentDescription(tab[2]);
             cell.setSelected(on);

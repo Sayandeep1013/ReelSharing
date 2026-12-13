@@ -41,7 +41,6 @@ import java.util.Locale;
  */
 public final class MainActivity extends Activity {
     private static final long POLL_MS = 6000;
-    private static final String[] FILTERS = {"active", "new", "done", "all"};
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable poll = () -> load(false, false);
@@ -51,7 +50,8 @@ public final class MainActivity extends Activity {
     private JSONArray notes;
     private JSONArray collections;              // as drawn in the strip, with counts
     private java.util.Map<String, String> collectionNames;
-    private String filter = "active";
+    private String filter = "all";
+    private java.util.Set<String> selected;   // picking saves on the Saves tab
     private String tab = Nav.HOME;
     private FrameLayout navSlot;
     private int drawnSignal;
@@ -81,7 +81,8 @@ public final class MainActivity extends Activity {
         screen = new Screen(this, null, navSlot);
         tab = startTab(getIntent().getStringExtra(Nav.EXTRA_TAB));
         if (state != null) {
-            filter = state.getString("filter", "active");
+            filter = state.getString("filter", "all");
+            if (!"new".equals(filter) && !"done".equals(filter)) filter = "all";
             tab = startTab(state.getString("tab"));
             waitingForLogin = state.getBoolean("waitingForLogin");
         }
@@ -130,7 +131,21 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** Back: stop picking, then back to Home, then leave. */
+    @SuppressWarnings("deprecation")
+    @Override public void onBackPressed() {
+        if (selected != null) {
+            selected = null;
+            render();
+        } else if (notes != null && recap != null && !Nav.HOME.equals(tab)) {
+            show(Nav.HOME);
+        } else {
+            super.onBackPressed();
+        }
+    }
+
     @Override protected void onPause() {
+        Snack.dismiss();
         visible = false;
         handler.removeCallbacks(poll);
         super.onPause();
@@ -515,6 +530,7 @@ public final class MainActivity extends Activity {
         if (Nav.YOU.equals(which)) { Nav.go(this, which); return; }
         if (notes == null || recap == null) { tab = which; return; }
         tab = which;
+        selected = null;
         screen.scroll.scrollTo(0, 0);
         render();
     }
@@ -629,7 +645,7 @@ public final class MainActivity extends Activity {
                 if (keys != null) keys.showSoftInput(search, 0);
             });
         }
-        screen.add(filterTabs(), 12);
+        screen.add(SavesGrid.tools(this, filter, this::render, f -> { filter = f; render(); }, grid), 10);
         savesBox = Sheet.column(this, 0);
         screen.add(savesBox, 0);
         fillSaves();
@@ -673,7 +689,60 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** What the grid asks of this screen. */
+    private final SavesGrid.Host grid = new SavesGrid.Host() {
+        @Override public java.util.Set<String> selected() { return selected; }
+
+        @Override public void startSelecting(String firstId) {
+            if (selected == null) selected = new java.util.LinkedHashSet<>();
+            if (firstId != null) selected.add(firstId);
+            render();
+        }
+
+        @Override public void selectionChanged() { render(); }
+
+        @Override public void changed() { redrawNow(); }
+    };
+
+    /** The header while picking saves: how many, and what to do with them. */
+    private View selectionHeader() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setMinimumHeight(Sheet.px(this, 48));
+        bar.addView(Icons.button(this, "x", "Stop selecting", v -> { selected = null; render(); }));
+        TextView count = Sheet.text(this, selected.size() + " selected", 22, Sheet.TEXT, Sheet.HEAD);
+        count.setPadding(Sheet.px(this, 6), 0, 0, 0);
+        bar.addView(count, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (!selected.isEmpty()) {
+            bar.addView(Icons.button(this, "check", "Mark done", v -> {
+                for (String id : selected) Vault.get(this).setState(id, "done");
+                Snack.show(this, selected.size() == 1 ? "Marked done" : selected.size() + " marked done", null);
+                selected = null;
+                redrawNow();
+            }));
+            bar.addView(Icons.button(this, "folder-plus", "Add to a collection", v ->
+                    CollectionViews.pickMany(this, new java.util.ArrayList<>(selected), () -> { selected = null; redrawNow(); })));
+            bar.addView(Icons.button(this, "trash-2", "Delete", v -> confirmDeleteSelected()));
+        }
+        return bar;
+    }
+
+    private void confirmDeleteSelected() {
+        int n = selected.size();
+        Dialogs.show(this, new Sheet(this).sticker("Delete", Sheet.SIGNAL)
+                .title(n == 1 ? "Delete this save?" : "Delete " + n + " saves?")
+                .message("They go from your vault and your memory: their to-dos, reminders and collections too.")
+                .primary("Delete", () -> {
+                    for (String id : selected) Vault.get(this).delete(id);
+                    selected = null;
+                    redrawNow();
+                })
+                .secondary("Cancel", () -> { })
+                .create());
+    }
+
     private View header() {
+        if (Nav.SAVES.equals(tab) && selected != null) return selectionHeader();
         View extra = null;
         if (Nav.HOME.equals(tab)) extra = Icons.button(this, "search", "Search your saves", v -> { focusSearch = true; show(Nav.SAVES); });
         else if (Nav.ASK.equals(tab)) extra = Icons.button(this, "history", "Earlier chats", v -> startActivity(new Intent(this, ChatsActivity.class)));
@@ -706,35 +775,14 @@ public final class MainActivity extends Activity {
     }
 
 
-    private View filterTabs() {
-        LinearLayout tabs = new LinearLayout(this);
-        tabs.setOrientation(LinearLayout.HORIZONTAL);
-        for (String name : FILTERS) {
-            int count = 0;
-            for (int i = 0; i < notes.length(); i++) {
-                JSONObject note = notes.optJSONObject(i);
-                if (note != null && Labels.matches(note, name)) count++;
-            }
-            boolean on = name.equals(filter);
-            TextView tab = Sheet.text(this, name.toUpperCase(Locale.ROOT) + " " + count, 11,
-                    on ? Sheet.BG : Sheet.MUTED, Sheet.MONO);
-            tab.setLetterSpacing(0.1f);
-            tab.setGravity(Gravity.CENTER);
-            tab.setPadding(Sheet.px(this, 10), Sheet.px(this, 8), Sheet.px(this, 10), Sheet.px(this, 8));
-            tab.setBackground(Sheet.shape(on ? Sheet.TEXT : 0, Sheet.px(this, 8),
-                    on ? 0 : Sheet.px(this, 1), Sheet.LINE));
-            tab.setOnClickListener(v -> { filter = name; render(); });
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-            if (tabs.getChildCount() > 0) params.leftMargin = Sheet.px(this, 6);
-            tabs.addView(tab, params);
-        }
-        return tabs;
-    }
-
     /** Search the vault on the phone: instant, offline, every word must match. */
     private View searchBox() {
         EditText box = new EditText(this);
         box.setHint("Search your saves");
+        android.graphics.drawable.Drawable glass = Icons.drawable(this, "search", Sheet.MUTED);
+        glass.setBounds(0, 0, Sheet.px(this, 20), Sheet.px(this, 20));
+        box.setCompoundDrawablesRelative(glass, null, null, null);
+        box.setCompoundDrawablePadding(Sheet.px(this, 10));
         box.setHintTextColor(Sheet.MUTED);
         box.setTextColor(Sheet.TEXT);
         box.setTextSize(15);
@@ -757,28 +805,10 @@ public final class MainActivity extends Activity {
 
     private void fillSaves() {
         if (savesBox == null) return;
-        savesBox.removeAllViews();
         JSONArray source = query.isEmpty() ? notes : Vault.get(this).search(query);
-        LinearLayout list = Sheet.column(this, 10);
         // Built once per draw, not on every keystroke of a search.
         if (collectionNames == null) collectionNames = SaveRows.names(Vault.get(this));
-        for (int i = 0; source != null && i < source.length(); i++) {
-            JSONObject note = source.optJSONObject(i);
-            if (note != null && (!query.isEmpty() || Labels.matches(note, filter))) {
-                list.addView(SaveRows.row(this, note, collectionNames, this::renderLocal));
-            }
-        }
-        if (list.getChildCount() == 0) {
-            String empty = !query.isEmpty() ? "No saves match “" + query + "”."
-                    : notes.length() == 0 ? "Nothing saved yet. In Instagram, YouTube or Reddit tap Share → ReelSharing."
-                    : "Nothing here. Try another tab.";
-            savesBox.addView(Sheet.text(this, empty, 14, Sheet.MUTED, Sheet.BODY), Sheet.wide(this, 16));
-            return;
-        }
-        savesBox.addView(list, Sheet.wide(this, 14));
-        TextView hint = Sheet.text(this, "Long-press a save to delete it", 11, Sheet.MUTED, Sheet.MONO);
-        hint.setGravity(Gravity.CENTER);
-        savesBox.addView(hint, Sheet.wide(this, 12));
+        SavesGrid.fill(this, savesBox, source, filter, query, collectionNames, grid);
     }
 
     /** One save: a framed cover like a film negative, then words. */

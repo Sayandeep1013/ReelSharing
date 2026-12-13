@@ -46,6 +46,20 @@ final class Labels {
         return String.format(Locale.ROOT, "%d:%02d", s / 60, s % 60);
     }
 
+    /** Every stored frame of a save, in order: what a long press flips through. */
+    static java.util.List<String> frames(JSONObject note) {
+        JSONArray frames = note.optJSONArray("note_frames");
+        java.util.TreeMap<Integer, String> ordered = new java.util.TreeMap<>();
+        for (int i = 0; frames != null && i < frames.length(); i++) {
+            JSONObject frame = frames.optJSONObject(i);
+            String url = frame == null ? "" : frame.optString("public_url", "");
+            if (url.startsWith("https://")) ordered.put(frame.optInt("frame_index", i), url);
+        }
+        java.util.List<String> out = new java.util.ArrayList<>(ordered.values());
+        if (out.isEmpty() && cover(note) != null) out.add(cover(note));
+        return out;
+    }
+
     /** Best cover: our stored first frame (stable), else the platform thumbnail (may expire). */
     static String cover(JSONObject note) {
         JSONArray frames = note.optJSONArray("note_frames");

@@ -101,6 +101,11 @@ final class Screen {
         Gestures.slideIn(scroll, dir);
     }
 
+    /** Undo a swipe-away at once (coming back to this screen). */
+    void settle() {
+        Gestures.reset(scroll);
+    }
+
     void clear() {
         column.removeAllViews();
     }

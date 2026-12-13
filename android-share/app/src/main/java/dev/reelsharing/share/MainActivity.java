@@ -83,11 +83,17 @@ public final class MainActivity extends Activity {
         screen.pager(new Gestures.Pager() {
             @Override public boolean can(int dir) {
                 int at = TABS.indexOf(tab) + dir;
-                return notes != null && recap != null && selected == null && at >= 0 && at < TABS.size();
+                return notes != null && recap != null && selected == null && at >= 0 && at <= TABS.size();
             }
 
-            @Override public void go(int dir) {
-                open(TABS.get(TABS.indexOf(tab) + dir));
+            @Override public boolean go(int dir) {
+                int at = TABS.indexOf(tab) + dir;
+                if (at == TABS.size()) {   // past Ask: the You tab, its own screen
+                    Nav.go(MainActivity.this, Nav.YOU);
+                    return false;
+                }
+                open(TABS.get(at));
+                return true;
             }
         });
         tab = startTab(getIntent().getStringExtra(Nav.EXTRA_TAB));
@@ -112,7 +118,7 @@ public final class MainActivity extends Activity {
             waitingForLogin = false;
             start();
         } else if (intent.getStringExtra(Nav.EXTRA_TAB) != null && notes != null && recap != null) {
-            show(intent.getStringExtra(Nav.EXTRA_TAB));
+            open(intent.getStringExtra(Nav.EXTRA_TAB));   // the screen itself slides in (from You): no second slide
         } else if (intent.getStringExtra(Nav.EXTRA_TAB) != null) {
             tab = startTab(intent.getStringExtra(Nav.EXTRA_TAB));
         }
@@ -124,6 +130,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         visible = true;
+        screen.settle();   // the page may have slid away when you swiped over to You
         String updatedTo = UpdatedReceiver.takeUpdatedTo(this);
         if (updatedTo != null) Toast.makeText(this, "Updated to " + updatedTo, Toast.LENGTH_SHORT).show();
         if (!ReelClient.configured()) return;

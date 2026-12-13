@@ -45,7 +45,7 @@ dependencies {
     // Google's account sheet inside the app (GoogleSignIn). The first libraries the app ships with.
     implementation 'androidx.credentials:credentials:1.6.0'
     implementation 'androidx.credentials:credentials-play-services-auth:1.6.0'
-    implementation 'com.google.android.libraries.identity.googleid:googleid:1.2.1'
+    implementation 'com.google.android.libraries.identity.googleid:googleid:1.1.1'   // 1.2 needs Android 7; the app still runs on 6
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
     // The phone's real database, alarms and notifications, in unit tests.

@@ -108,6 +108,11 @@ public final class SyncJob extends JobService {
                 vault.sync(client, false);
                 Notices.afterSync(app, vault.notes());
                 if (id == PERIODIC) {
+                    try {
+                        ChatSync.run(app, client);
+                    } catch (Exception e) {
+                        Log.w(TAG, "Chats not synced: " + e.getMessage());
+                    }
                     Chat.prepare(app);
                     Notices.sunday(app, vault.notes());
                 }

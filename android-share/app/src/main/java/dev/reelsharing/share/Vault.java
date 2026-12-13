@@ -840,6 +840,8 @@ final class Vault {
                 db.delete("outbox", null, null);
                 db.delete("meta", null, null);
                 db.delete("chat", null, null);
+                db.delete("chats", null, null);
+                db.delete("chat_ops", null, null);
                 db.setTransactionSuccessful();
             } finally {
                 db.endTransaction();

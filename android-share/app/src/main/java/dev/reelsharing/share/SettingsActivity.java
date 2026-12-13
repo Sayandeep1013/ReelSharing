@@ -153,6 +153,7 @@ public final class SettingsActivity extends Activity {
             String note;
             try {
                 Vault.get(this).sync(client, false);
+                ChatSync.run(getApplicationContext(), client);
                 note = null;
             } catch (Exception e) {
                 note = "Couldn't reach the server. Your changes wait on this phone.";

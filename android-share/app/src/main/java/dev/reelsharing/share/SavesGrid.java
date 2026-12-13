@@ -37,7 +37,12 @@ final class SavesGrid {
     private SavesGrid() {}
 
     /** The tools under the search: All / New / Done, sort, cover size, grid or list, select. */
-    static View tools(Activity activity, String filter, Runnable redraw, java.util.function.Consumer<String> pickFilter, Host host) {
+    /** A filter was picked (java.util.function needs API 24). */
+    interface Pick {
+        void accept(String filter);
+    }
+
+    static View tools(Activity activity, String filter, Runnable redraw, Pick pickFilter, Host host) {
         LinearLayout row = new LinearLayout(activity);
         row.setGravity(Gravity.CENTER_VERTICAL);
         for (String[] f : new String[][]{{"all", "All"}, {"new", "New"}, {"done", "Done"}}) {

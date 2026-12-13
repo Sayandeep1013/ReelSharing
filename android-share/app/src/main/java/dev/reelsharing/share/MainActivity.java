@@ -182,6 +182,7 @@ public final class MainActivity extends Activity {
             showSkeleton();
         }
         load(true, true);
+        ChatSync.soon(this, () -> { if (Nav.ASK.equals(tab) && notes != null && recap != null) render(); });
         askForNotifications();
     }
 

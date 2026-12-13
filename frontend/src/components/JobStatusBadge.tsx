@@ -1,82 +1,49 @@
 "use client";
 
 import { NoteStatus } from "@/types";
-import { Loader2, CheckCircle, XCircle, Clock } from "lucide-react";
+import { CircleCheck, CircleX, Clock, Loader2 } from "lucide-react";
 
-const STATUS_CONFIG: Record<
-  NoteStatus,
-  { label: string; style: string; icon: React.ReactNode }
-> = {
-  pending: {
-    label: "Queued",
-    style: "border-[#1C1C1C] text-[#6B6560] bg-[#E8E4DC]",
-    icon: <Clock className="h-3 w-3" />,
-  },
-  downloading: {
-    label: "Downloading",
-    style: "border-[#E85234] text-[#E85234] bg-[#E85234]/10",
-    icon: <Loader2 className="h-3 w-3 animate-spin" />,
-  },
-  extracting: {
-    label: "Extracting",
-    style: "border-[#E85234] text-[#E85234] bg-[#E85234]/10",
-    icon: <Loader2 className="h-3 w-3 animate-spin" />,
-  },
-  transcribing: {
-    label: "Transcribing",
-    style: "border-[#E85234] text-[#E85234] bg-[#E85234]/10",
-    icon: <Loader2 className="h-3 w-3 animate-spin" />,
-  },
-  analyzing: {
-    label: "Analyzing",
-    style: "border-[#E85234] text-[#E85234] bg-[#E85234]/10",
-    icon: <Loader2 className="h-3 w-3 animate-spin" />,
-  },
-  embedding: {
-    label: "Indexing",
-    style: "border-[#E85234] text-[#E85234] bg-[#E85234]/10",
-    icon: <Loader2 className="h-3 w-3 animate-spin" />,
-  },
-  researching: {
-    label: "Researching",
-    style: "border-[#E85234] text-[#E85234] bg-[#E85234]/10",
-    icon: <Loader2 className="h-3 w-3 animate-spin" />,
-  },
-  summarizing: {
-    label: "Summarizing",
-    style: "border-[#E85234] text-[#E85234] bg-[#E85234]/10",
-    icon: <Loader2 className="h-3 w-3 animate-spin" />,
-  },
-  done: {
-    label: "Ready",
-    style: "border-[#1C1C1C] text-[#F0EDE6] bg-[#1C1C1C]",
-    icon: <CheckCircle className="h-3 w-3" />,
-  },
-  failed: {
-    label: "Failed",
-    style: "border-red-600 text-red-600 bg-red-50",
-    icon: <XCircle className="h-3 w-3" />,
-  },
+const LABELS: Record<NoteStatus, string> = {
+  pending: "Waiting its turn",
+  downloading: "Getting the video",
+  extracting: "Taking frames",
+  transcribing: "Listening",
+  analyzing: "Looking at it",
+  embedding: "Indexing",
+  researching: "Looking things up",
+  summarizing: "Writing it down",
+  done: "Ready",
+  failed: "Couldn’t read it",
 };
 
 interface Props {
   status: NoteStatus;
   message?: string | null;
+  /** On top of a cover picture: always light text. */
+  onCover?: boolean;
 }
 
-export default function JobStatusBadge({ status, message }: Props) {
-  const config = STATUS_CONFIG[status] ?? STATUS_CONFIG.pending;
-  const isActive = !["done", "failed", "pending"].includes(status);
+export default function JobStatusBadge({ status, message, onCover = false }: Props) {
+  const label = LABELS[status] ?? LABELS.pending;
+  const working = !["done", "failed", "pending"].includes(status);
+  const icon = status === "done" ? <CircleCheck className="size-3.5" aria-hidden="true" />
+    : status === "failed" ? <CircleX className="size-3.5" aria-hidden="true" />
+    : status === "pending" ? <Clock className="size-3.5" aria-hidden="true" />
+    : <Loader2 className="size-3.5 spin" aria-hidden="true" />;
+  const tone = onCover ? "bg-[#0E0E0CCC] text-[#F2EFE8]"
+    : status === "failed" ? "bg-raised text-danger"
+    : working ? "bg-raised text-ink"
+    : "bg-raised text-dim";
 
   return (
-    <div className="flex items-center gap-2">
-      <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 border-2 text-[10px] font-black uppercase tracking-widest ${config.style}`}>
-        {config.icon}
-        {config.label}
+    <span className={`inline-flex flex-col items-center gap-1 ${onCover ? "" : "sm:flex-row sm:gap-2"}`}>
+      <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12.5px] font-semibold ${tone}`}>
+        {working && !onCover ? <span className="text-signal inline-flex">{icon}</span> : icon}
+        {label}
       </span>
-      {message && isActive && (
-        <span className="text-[11px] text-[#6B6560] truncate max-w-[200px]">{message}</span>
+      {message && working && (
+        <span className={`text-[12px] truncate max-w-[200px] ${onCover ? "text-[#C9C5BB]" : "text-dim"}`}>{message}</span>
       )}
-    </div>
+    </span>
   );
 }

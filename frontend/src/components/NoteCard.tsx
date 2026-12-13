@@ -9,14 +9,7 @@ import { CONTENT_TYPES, clipDuration, formatOffset, getContentDetails } from "@/
 import { intentLabel, openActionCount } from "@/lib/memory";
 import { aiKeyHint } from "@/lib/processing-failure";
 import { collectionLabel, noteCollectionIds } from "@/lib/collections";
-import { Globe, Upload, Film, Clock, Video, CheckCircle2, ListTodo, Folder } from "lucide-react";
-
-const PLATFORM_ICONS: Record<string, React.ReactNode> = {
-  youtube: <Video className="h-3.5 w-3.5 text-[#E85234]" />,
-  instagram: <Film className="h-3.5 w-3.5 text-[#E85234]" />,
-  tiktok: <Film className="h-3.5 w-3.5 text-[#6B6560]" />,
-  upload: <Upload className="h-3.5 w-3.5 text-[#6B6560]" />,
-};
+import { CircleCheck, Clock, Folder, ListTodo } from "lucide-react";
 
 interface Props {
   note: Note;
@@ -26,11 +19,11 @@ interface Props {
 
 const MAX_COLLECTIONS_SHOWN = 2;
 
+/** A save with its details: the "Details" view on Saves. */
 export default function NoteCard({ note, collectionsById }: Props) {
   const duration = clipDuration(note);
   const details = getContentDetails(note.metadata);
   const tags = (note.note_tags ?? []).slice(0, 3);
-  const platformIcon = PLATFORM_ICONS[note.platform] ?? <Globe className="h-3.5 w-3.5 text-[#6B6560]" />;
   const isProcessing = note.status !== "done" && note.status !== "failed";
   const intent = intentLabel(note.intent);
   const todo = openActionCount(note);
@@ -43,105 +36,59 @@ export default function NoteCard({ note, collectionsById }: Props) {
   const moreCollections = inCollections.length - MAX_COLLECTIONS_SHOWN;
 
   return (
-    <Link href={`/note/${note.id}`}>
-      <div className={`group flex flex-col bg-[#E8E4DC] border-2 border-[#1C1C1C] hover:shadow-[5px_5px_0px_#1C1C1C] hover:-translate-x-[2px] hover:-translate-y-[2px] transition-all ${finished ? "opacity-70" : ""}`}>
-        {/* Thumbnail */}
-        <div className="relative aspect-video bg-[#D8D3CA] border-b-2 border-[#1C1C1C] overflow-hidden">
-          <NoteCover note={note} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
+    <Link href={`/note/${note.id}`} className={`box group flex flex-col overflow-hidden hover:border-signal transition-colors ${finished ? "opacity-75" : ""}`}>
+      <div className="relative aspect-video bg-raised overflow-hidden">
+        <NoteCover note={note} className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300" alt="" />
+        {isProcessing && (
+          <div className="absolute inset-0 bg-[#0E0E0CB3] grid place-items-center">
+            <JobStatusBadge status={note.status} message={note.status_message} onCover />
+          </div>
+        )}
+        {unopened && <span className="cell-dot absolute top-2.5 left-2.5 size-[11px] rounded-full bg-signal shadow-[0_0_0_3px_#0E0E0C99]" aria-label="Never opened" />}
+        {note.user_state === "done" && (
+          <span className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#0E0E0CCC] text-[#F2EFE8] text-[12px]">
+            <CircleCheck className="size-3.5" aria-hidden="true" /> Done
+          </span>
+        )}
+        {duration !== null && (
+          <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#0E0E0CCC] text-[#F2EFE8] text-[12px] font-mono">
+            <Clock className="size-3" aria-hidden="true" />{formatOffset(duration)}
+          </span>
+        )}
+      </div>
 
-          {isProcessing && (
-            <div className="absolute inset-0 bg-[#F0EDE6]/85 flex items-center justify-center">
-              <JobStatusBadge status={note.status} message={note.status_message} />
-            </div>
-          )}
+      <div className="p-4 flex flex-col gap-2 flex-1">
+        <h3 className="text-[22px] leading-[1.05] line-clamp-2">{note.title || "Reading…"}</h3>
+        {note.summary && <p className="text-[13px] text-dim line-clamp-2 leading-relaxed">{note.summary}</p>}
 
-          {unopened && (
-            <div className="absolute top-2 left-2 px-1.5 py-0.5 bg-[#E85234] text-white text-[10px] font-black uppercase tracking-wider border border-[#1C1C1C]">
-              New
-            </div>
-          )}
-          {note.user_state === "done" && (
-            <div className="absolute top-2 left-2 flex items-center gap-1 px-1.5 py-0.5 bg-[#C6FF3D] text-[#1C1C1C] text-[10px] font-black uppercase tracking-wider border border-[#1C1C1C]">
-              <CheckCircle2 className="h-3 w-3" /> Done
-            </div>
-          )}
-
-          {duration !== null && (
-            <div className="absolute bottom-2 right-2 flex items-center gap-1 px-1.5 py-0.5 bg-[#1C1C1C] text-[#F0EDE6] text-[10px] font-black">
-              <Clock className="h-2.5 w-2.5" />
-              {formatOffset(duration)}
-            </div>
+        <div className="flex items-center gap-1.5 flex-wrap mt-auto pt-1">
+          {note.status === "done" ? (
+            <>
+              {note.category && <span className="chip">{note.category}</span>}
+              {intent && <span className="chip">{intent}</span>}
+              {todo > 0 && <span className="chip"><ListTodo className="size-3.5 text-signal" aria-hidden="true" />{todo} to try</span>}
+              {details && <span className="chip">{CONTENT_TYPES[details.type]}</span>}
+              {tags.map(({ tag }) => <span key={tag} className="text-[12.5px] text-dim">#{tag}</span>)}
+            </>
+          ) : (
+            <JobStatusBadge status={note.status} message={note.status_message} />
           )}
         </div>
 
-        {/* Content */}
-        <div className="p-4 flex flex-col gap-2 flex-1">
-          <div className="flex items-start justify-between gap-2">
-            <h3 className="font-black text-sm leading-snug line-clamp-2 text-[#1C1C1C] uppercase tracking-wide">
-              {note.title || "Processing..."}
-            </h3>
-            <div className="shrink-0 mt-0.5">{platformIcon}</div>
-          </div>
+        {inCollections.length > 0 && (
+          <p className="flex items-center gap-1.5 text-[12.5px] text-dim min-w-0">
+            <Folder className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="sr-only">Collections: </span>
+            <span className="truncate">
+              {inCollections.slice(0, MAX_COLLECTIONS_SHOWN).map(collectionLabel).join(" · ")}
+              {moreCollections > 0 && ` +${moreCollections}`}
+            </span>
+          </p>
+        )}
 
-          {note.summary && (
-            <p className="text-xs text-[#6B6560] line-clamp-2 leading-relaxed">
-              {note.summary}
-            </p>
-          )}
+        {keyHint && <p className="text-[13px] font-semibold text-danger">{keyHint}</p>}
 
-          <div className="flex items-center gap-1.5 flex-wrap mt-auto pt-1">
-            {note.status === "done" ? (
-              <>
-                {note.category && (
-                  <span className="px-2 py-0.5 text-[10px] font-black uppercase tracking-wider bg-[#E85234] text-white border border-[#1C1C1C]">
-                    {note.category}
-                  </span>
-                )}
-                {intent && (
-                  <span className="px-2 py-0.5 text-[10px] font-black uppercase tracking-wider bg-[#1C1C1C] text-[#F0EDE6] border border-[#1C1C1C]">
-                    {intent}
-                  </span>
-                )}
-                {todo > 0 && (
-                  <span className="flex items-center gap-1 px-2 py-0.5 text-[10px] font-black border border-[#1C1C1C]">
-                    <ListTodo className="h-3 w-3" />{todo}
-                  </span>
-                )}
-                {details && (
-                  <span className="px-2 py-0.5 text-[10px] font-bold border border-[#1C1C1C]">
-                    {CONTENT_TYPES[details.type]}
-                  </span>
-                )}
-                {tags.map(({ tag }) => (
-                  <span key={tag} className="px-2 py-0.5 text-[10px] font-bold border border-[#1C1C1C]/40 text-[#6B6560]">
-                    {tag}
-                  </span>
-                ))}
-              </>
-            ) : (
-              <JobStatusBadge status={note.status} message={note.status_message} />
-            )}
-          </div>
-
-          {inCollections.length > 0 && (
-            <p className="flex items-center gap-1 text-[10px] font-bold text-[#8A8580] min-w-0">
-              <Folder className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span className="sr-only">Collections: </span>
-              <span className="truncate">
-                {inCollections.slice(0, MAX_COLLECTIONS_SHOWN).map(collectionLabel).join(" · ")}
-                {moreCollections > 0 && ` +${moreCollections}`}
-              </span>
-            </p>
-          )}
-
-          {keyHint && (
-            <p className="text-[11px] font-bold text-red-700">{keyHint}</p>
-          )}
-
-          <div className="text-[10px] font-bold uppercase tracking-wider text-[#8A8580] mt-1">
-            Saved {formatDistanceToNow(new Date(note.created_at), { addSuffix: true })}
-          </div>
-        </div>
+        <p className="text-[12.5px] text-dim">Saved {formatDistanceToNow(new Date(note.created_at), { addSuffix: true })}</p>
       </div>
     </Link>
   );

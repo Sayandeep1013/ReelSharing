@@ -2,9 +2,9 @@
 
 import { useState, useRef } from "react";
 import { toast } from "sonner";
-import { Link2, Upload, X, Loader2 } from "lucide-react";
+import { Link2, Loader2, Upload, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { submitUrl, submitUpload } from "@/lib/api";
+import { errorMessage, submitUrl, submitUpload } from "@/lib/api";
 import type { ProcessResponse } from "@/types";
 
 interface Props {
@@ -23,107 +23,70 @@ export default function SubmitVideo({ token, onSubmitted }: Props) {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (loading) return;
+    if (mode === "url" && !url.trim()) { toast.error("Paste a link to a video first."); return; }
+    if (mode === "file" && !file) { toast.error("Choose a video file first."); return; }
     setLoading(true);
     try {
-      let result;
-      if (mode === "url") {
-        if (!url.trim()) return toast.error("Please enter a video URL");
-        result = await submitUrl(token, url.trim());
-      } else {
-        if (!file) return toast.error("Please select a video file");
-        result = await submitUpload(token, file);
-      }
-      const settings = { label: "Settings", onClick: () => router.push("/settings") };
+      const result = mode === "url" ? await submitUrl(token, url.trim()) : await submitUpload(token, file!);
+      const keys = { label: "Add a key", onClick: () => router.push("/settings/ai-keys") };
       if (result.ai?.mode === "none") {
-        toast.warning("Saved. Add your AI key in Settings to process it.", { action: settings, duration: 10000 });
+        toast.warning("Saved. Add your AI key to have it read.", { action: keys, duration: 10000 });
       } else if (result.ai?.mode === "free") {
         const left = result.ai.free_left;
         toast.success(left > 0
-          ? `Video queued! ${left} free ${left === 1 ? "reel" : "reels"} left.`
-          : "Video queued! That was your last free reel. Add your free Groq key in Settings.",
-        left > 0 ? undefined : { action: settings, duration: 10000 });
+          ? `Saved. It’s being read now. ${left} free ${left === 1 ? "reel" : "reels"} left.`
+          : "Saved. That was your last free reel. Add your free Groq key for the next ones.",
+        left > 0 ? undefined : { action: keys, duration: 10000 });
       } else {
-        toast.success("Video queued! You can keep using the app.");
+        toast.success("Saved. It’s being read now, and you can keep going.");
       }
       setUrl("");
       setFile(null);
       onSubmitted(result.note_id, result.ai);
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Submission failed");
+      toast.error(errorMessage(err, "Couldn’t add that video. Try again."));
     } finally {
       setLoading(false);
     }
   }
 
   return (
-    <div className="border-2 border-[#1C1C1C] bg-[#E8E4DC] p-5">
-      {/* Mode tabs */}
-      <div className="flex border-b-2 border-[#1C1C1C] mb-5 -mx-5 px-5">
-        {(["url", "file"] as const).map((m) => (
-          <button
-            key={m}
-            onClick={() => setMode(m)}
-            className={`flex items-center gap-1.5 px-4 py-2.5 text-[11px] font-black uppercase tracking-widest border-r-2 border-[#1C1C1C] transition-colors ${
-              mode === m
-                ? "bg-[#E85234] text-white"
-                : "bg-transparent text-[#6B6560] hover:text-[#1C1C1C]"
-            }`}
-          >
-            {m === "url" ? <Link2 className="h-3.5 w-3.5" /> : <Upload className="h-3.5 w-3.5" />}
-            {m === "url" ? "Paste URL" : "Upload File"}
-          </button>
-        ))}
+    <div>
+      <div className="flex gap-2 mb-4" role="group" aria-label="How to add it">
+        <button type="button" className="pill" aria-pressed={mode === "url"} onClick={() => setMode("url")}>
+          <Link2 className="size-4" aria-hidden="true" /> Paste a link
+        </button>
+        <button type="button" className="pill" aria-pressed={mode === "file"} onClick={() => setMode("file")}>
+          <Upload className="size-4" aria-hidden="true" /> Upload a file
+        </button>
       </div>
 
-      <form onSubmit={handleSubmit} className="flex gap-2">
+      <form onSubmit={handleSubmit} className="flex flex-col sm:flex-row gap-2">
         {mode === "url" ? (
-          <input
-            type="url"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="https://youtube.com/watch?v=...  or Instagram, TikTok..."
-            className="flex-1 px-3 py-2.5 border-2 border-[#1C1C1C] bg-[#F0EDE6] text-[#1C1C1C] text-sm placeholder-[#8A8580] focus:outline-none focus:border-[#E85234]"
-            disabled={loading}
-          />
+          <input type="url" value={url} onChange={(e) => setUrl(e.target.value)} className="field flex-1"
+            placeholder="A YouTube, Instagram, TikTok or X link" aria-label="Video link" disabled={loading} />
         ) : (
-          <div className="flex-1 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              className="flex-1 px-3 py-2.5 border-2 border-[#1C1C1C] bg-[#F0EDE6] text-sm text-[#8A8580] hover:border-[#E85234] transition text-left"
-            >
-              {file ? (
-                <span className="text-[#1C1C1C] font-bold">{file.name}</span>
-              ) : (
-                "Choose MP4, MOV, WebM, or AVI (max 3 min)"
-              )}
+          <div className="flex-1 flex items-center gap-2 min-w-0">
+            <button type="button" onClick={() => fileRef.current?.click()} className="field flex-1 text-left truncate text-dim">
+              {file ? <span className="text-ink font-semibold">{file.name}</span> : "Choose an MP4, MOV, WebM or AVI file"}
             </button>
             {file && (
-              <button type="button" onClick={() => setFile(null)} className="text-[#6B6560] hover:text-[#E85234] transition">
-                <X className="h-4 w-4" />
+              <button type="button" onClick={() => setFile(null)} className="quiet p-2" aria-label="Remove the file">
+                <X className="size-4" aria-hidden="true" />
               </button>
             )}
-            <input
-              ref={fileRef}
-              type="file"
+            <input ref={fileRef} type="file" className="hidden"
               accept=".mp4,.mov,.webm,.avi,video/mp4,video/quicktime,video/webm,video/x-msvideo"
-              className="hidden"
-              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            />
+              onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
           </div>
         )}
-
-        <button
-          type="submit"
-          disabled={loading}
-          className="px-5 py-2.5 bg-[#E85234] text-white text-[11px] font-black uppercase tracking-widest border-2 border-[#1C1C1C] shadow-[4px_4px_0px_#1C1C1C] hover:shadow-[2px_2px_0px_#1C1C1C] hover:translate-x-[2px] hover:translate-y-[2px] transition-all disabled:opacity-60 flex items-center gap-2"
-        >
-          {loading ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /> Submitting...</> : "Process"}
+        <button type="submit" disabled={loading} className="cta">
+          {loading ? <><Loader2 className="size-4 spin" aria-hidden="true" /> Adding…</> : "Add it"}
         </button>
       </form>
 
-      <p className="text-[10px] font-bold uppercase tracking-wider text-[#8A8580] mt-4">
-        Max 3 min · YouTube · Instagram Reels · TikTok · Twitter/X · Direct Upload — Runs in background
+      <p className="text-[13px] text-dim mt-4">
+        Up to 3 minutes. It’s read in the background, so you can close this and keep going.
       </p>
     </div>
   );

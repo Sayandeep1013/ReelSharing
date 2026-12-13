@@ -21,7 +21,7 @@ export default function TagEditor({ noteId, token, tags, onChanged }: Props) {
     e.preventDefault();
     const tag = input.trim().toLowerCase();
     if (!tag) return;
-    if (tags.some((t) => t.tag === tag)) { toast.error("Tag already exists"); return; }
+    if (tags.some((t) => t.tag === tag)) { toast.error("It already has that tag."); return; }
     setLoading("add");
     try {
       await addTag(token, noteId, tag);
@@ -29,7 +29,7 @@ export default function TagEditor({ noteId, token, tags, onChanged }: Props) {
       onChanged();
       toast.success(`Added: ${tag}`);
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to add tag");
+      toast.error(err instanceof Error ? err.message : "Couldn’t add the tag.");
     } finally {
       setLoading(null);
     }
@@ -41,7 +41,7 @@ export default function TagEditor({ noteId, token, tags, onChanged }: Props) {
       await removeTag(token, noteId, tag);
       onChanged();
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to remove tag");
+      toast.error(err instanceof Error ? err.message : "Couldn’t remove the tag.");
     } finally {
       setLoading(null);
     }
@@ -50,44 +50,23 @@ export default function TagEditor({ noteId, token, tags, onChanged }: Props) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap gap-2">
+        {tags.length === 0 && <span className="text-sm text-dim">No tags yet.</span>}
         {tags.map(({ tag, source }) => (
-          <span
-            key={tag}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 border-2 text-[11px] font-black uppercase tracking-wider ${
-              source === "ai"
-                ? "border-[#E85234] text-[#E85234] bg-[#E85234]/5"
-                : "border-[#1C1C1C] text-[#1C1C1C] bg-transparent"
-            }`}
-          >
-            {source === "ai" && <span className="text-[9px] font-black">AI</span>}
+          <span key={tag} className="chip" title={source === "ai" ? "Added by AI" : "Added by you"}>
+            {source === "ai" && <span className="text-[11px] text-signal font-semibold">AI</span>}
             {tag}
-            <button
-              onClick={() => handleRemove(tag)}
-              disabled={loading === tag}
-              className="text-current opacity-40 hover:opacity-100 transition ml-0.5"
-            >
-              <X className="h-3 w-3" />
+            <button type="button" onClick={() => handleRemove(tag)} disabled={loading === tag} aria-label={`Remove the tag ${tag}`} className="quiet">
+              <X className="size-3.5" aria-hidden="true" />
             </button>
           </span>
         ))}
       </div>
 
-      <form onSubmit={handleAdd} className="flex gap-2">
-        <input
-          type="text"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="Add a tag..."
-          className="flex-1 px-3 py-2 border-2 border-[#1C1C1C] bg-[#F0EDE6] text-[#1C1C1C] text-sm placeholder-[#8A8580] focus:outline-none focus:border-[#E85234]"
-          maxLength={40}
-        />
-        <button
-          type="submit"
-          disabled={loading === "add" || !input.trim()}
-          className="px-4 py-2 bg-[#1C1C1C] text-[#F0EDE6] text-[11px] font-black uppercase tracking-widest border-2 border-[#1C1C1C] hover:bg-[#E85234] hover:border-[#E85234] transition-colors disabled:opacity-40 flex items-center gap-1.5"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          Add
+      <form onSubmit={handleAdd} className="flex gap-2 max-w-md">
+        <input type="text" value={input} onChange={(e) => setInput(e.target.value)} placeholder="Add a tag"
+          aria-label="New tag" className="field flex-1" maxLength={40} />
+        <button type="submit" disabled={loading === "add" || !input.trim()} className="soft">
+          <Plus className="size-4" aria-hidden="true" /> Add
         </button>
       </form>
     </div>

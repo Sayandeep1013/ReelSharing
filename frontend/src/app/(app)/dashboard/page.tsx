@@ -1,14 +1,8 @@
-import { redirect } from "next/navigation";
-import { createClient } from "@/lib/supabase/server";
-import Dashboard from "@/components/Dashboard";
+import type { Metadata } from "next";
+import Home from "@/components/home/Home";
 
-export default async function DashboardPage() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+export const metadata: Metadata = { title: "Home · ReelSharing" };
 
-  if (!user) redirect("/");
-
-  return <Dashboard user={user} />;
+export default function HomePage() {
+  return <Home />;
 }

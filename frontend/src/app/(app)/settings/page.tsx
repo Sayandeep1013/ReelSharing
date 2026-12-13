@@ -1,14 +1,8 @@
-import { redirect } from "next/navigation";
-import { createClient } from "@/lib/supabase/server";
-import AiKeysSettings from "@/components/AiKeysSettings";
+import type { Metadata } from "next";
+import Settings from "@/components/Settings";
 
-export default async function SettingsPage() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+export const metadata: Metadata = { title: "Settings · ReelSharing" };
 
-  if (!user) redirect("/");
-
-  return <AiKeysSettings />;
+export default function SettingsPage() {
+  return <Settings />;
 }

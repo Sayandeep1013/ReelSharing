@@ -35,6 +35,19 @@ public final class ProfileActivity extends Activity {
         topic = getIntent().getStringExtra(EXTRA_TOPIC);
         tab = topic == null && getIntent().getBooleanExtra(EXTRA_TAB, false);
         screen = tab ? new Screen(this, null, Nav.bar(this, Nav.YOU)) : new Screen(this);
+        if (tab) {
+            // Swipe right to go back to Ask; there's nothing to the right of You, so that way only gives a little.
+            screen.pager(new Gestures.Pager() {
+                @Override public boolean can(int dir) {
+                    return dir < 0;
+                }
+
+                @Override public boolean go(int dir) {
+                    Nav.go(ProfileActivity.this, Nav.ASK);
+                    return false;
+                }
+            });
+        }
         list = state != null && state.getBoolean("list");
     }
 
@@ -45,6 +58,7 @@ public final class ProfileActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        screen.settle();
         render();
     }
 
@@ -77,7 +91,7 @@ public final class ProfileActivity extends Activity {
             return;
         }
         if (tab) {
-            screen.add(new TopicMap(this, topics, name -> topic(this, name)), 8);
+            screen.add(Gestures.keepOff(new TopicMap(this, topics, name -> topic(this, name))), 8);
             extras(notes);
             return;
         }
@@ -86,7 +100,7 @@ public final class ProfileActivity extends Activity {
         tabs.addView(CollectionViews.chip(this, "List", list, v -> show(true)));
         screen.add(tabs, 26);
         if (!list) {
-            screen.add(new TopicMap(this, topics, name -> topic(this, name)), 14);
+            screen.add(Gestures.keepOff(new TopicMap(this, topics, name -> topic(this, name))), 14);
             screen.add(Sheet.text(this, "Lines join topics that share saves. Drag one, or tap it to open it.", 13, Sheet.MUTED, Sheet.BODY), 12);
             return;
         }

@@ -55,7 +55,7 @@ final class Nav {
         return box;
     }
 
-    /** Switch tabs with a cross-fade, not a slide: it should feel like one screen changing, not a new page. */
+    /** Switch tabs: inside the main screen it's that screen's own slide; to and from You, a matching slide between screens. */
     static void go(Activity from, String tab) {
         if (from instanceof MainActivity && !YOU.equals(tab)) {
             ((MainActivity) from).show(tab);
@@ -66,11 +66,14 @@ final class Nav {
                 ? new Intent(from, ProfileActivity.class).putExtra(ProfileActivity.EXTRA_TAB, true)
                 : new Intent(from, MainActivity.class).putExtra(EXTRA_TAB, tab)
                         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        // You sits to the right of Ask: going there slides in from the right, coming back from the left,
+        // the same way a swipe between the tabs moves.
+        int enter = from instanceof ProfileActivity ? R.anim.swipe_in_left : R.anim.swipe_in_right;
         from.startActivity(intent);
-        from.overridePendingTransition(R.anim.tab_in, R.anim.tab_out);   // a quick cross-fade, not a slide
+        from.overridePendingTransition(enter, R.anim.swipe_out);
         if (from instanceof ProfileActivity) {
             from.finish();
-            from.overridePendingTransition(R.anim.tab_in, R.anim.tab_out);
+            from.overridePendingTransition(enter, R.anim.swipe_out);
         }
     }
 }

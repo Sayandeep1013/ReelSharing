@@ -218,8 +218,11 @@ final class Gestures {
     interface Pager {
         boolean can(int dir);
 
-        /** Show that tab now, without animating: the swipe does the motion. */
-        void go(int dir);
+        /**
+         * Show that tab now, without animating: the swipe does the motion. Return false when the tab is
+         * another screen that was started instead (the You tab): then this page doesn't slide back in.
+         */
+        boolean go(int dir);
     }
 
     /**
@@ -327,8 +330,7 @@ final class Gestures {
             page.animate().translationX(-dir * w * 0.42f).alpha(0f).setDuration(130)
                     .setInterpolator(new AccelerateInterpolator(1.1f))
                     .withEndAction(() -> {
-                        pager.go(dir);
-                        slideIn(page, dir);
+                        if (pager.go(dir)) slideIn(page, dir);
                     }).start();
         }
 
@@ -346,6 +348,13 @@ final class Gestures {
                 velocity = null;
             }
         }
+    }
+
+    /** Put a page back where it belongs, at once: after it slid away to make room for another screen. */
+    static void reset(View page) {
+        page.animate().cancel();
+        page.setTranslationX(0);
+        page.setAlpha(1f);
     }
 
     /** Ease a page in from the side it's coming from: +1 from the right (next tab), -1 from the left. */

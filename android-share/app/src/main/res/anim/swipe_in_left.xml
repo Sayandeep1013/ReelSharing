@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Swiping to the next tab when it's its own screen (You → Ask): it eases in from the left. -->
+<set xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shareInterpolator="true"
+    android:interpolator="@android:interpolator/decelerate_cubic"
+    android:zAdjustment="top">
+    <translate android:fromXDelta="-30%" android:toXDelta="0" android:duration="300" />
+    <alpha android:fromAlpha="0" android:toAlpha="1" android:duration="240" />
+</set>

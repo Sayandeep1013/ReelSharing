@@ -72,7 +72,10 @@ export default function LandingPage({ failed = false }: { failed?: boolean }) {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (failed) toast.error("Signing in didn’t finish. Try again.");
+    if (!failed) return;
+    // After the toaster (later in the page) has started listening.
+    const t = window.setTimeout(() => toast.error("Signing in didn’t finish. Try again."), 0);
+    return () => window.clearTimeout(t);
   }, [failed]);
 
   async function signIn() {

@@ -467,7 +467,7 @@
     .front header .theme { display: none; }
     .hero { padding: 40px 0 60px; gap: 40px; }
     .hero h1 { font-size: 60px; }
-    .stage { height: 560px; overflow: hidden; margin: 0 -16px; }
+    .stage { height: 612px; overflow: hidden; margin: 0 -16px; }
     .stage .long { left: -70px; }
     .mini { right: 24px; }
     .how { grid-template-columns: minmax(0, 1fr); }

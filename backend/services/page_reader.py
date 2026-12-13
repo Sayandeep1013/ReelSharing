@@ -42,6 +42,24 @@ def _cover_from(data: dict) -> str:
     return ""
 
 
+def cover_candidates(data: dict) -> list[str]:
+    """
+    Every picture of the post, best first: pictures in the page before og:image, because
+    Instagram's og:image is a 640x640 crop of a tall reel. Profile pictures and tiny ones go.
+    """
+    out: list[str] = []
+    for alt, link in _IMAGE.findall(data.get("content") or ""):
+        if "profile picture" in alt.lower() or "s150x150" in link or ".gif" in link:
+            continue
+        out.append(link)
+    meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    for key in ("og:image", "twitter:image", "og:image:secure_url"):
+        value = meta.get(key)
+        if isinstance(value, str) and value.startswith("http"):
+            out.append(value)
+    return list(dict.fromkeys(out))
+
+
 def parse_reader_payload(data: dict, url: str, platform: str) -> dict | None:
     """Jina Reader JSON 'data' → metadata dict compatible with the pipeline."""
     if not isinstance(data, dict):
@@ -84,6 +102,7 @@ def parse_reader_payload(data: dict, url: str, platform: str) -> dict | None:
         "tags": [],
         "categories": [],
         "thumbnail": _cover_from(data),
+        "covers": cover_candidates(data),
         "webpage_url": data.get("url") or url,
         "platform": platform,
         "evidence_source": "page",

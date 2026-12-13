@@ -375,7 +375,8 @@ class ReelEndToEnd(unittest.TestCase):
         media = AsyncMock(return_value=(str(self.clip), {"title":"Fixture", "duration":6, "thumbnail":thumb, "platform":"instagram"}))
         with patch.object(processor.downloader, "download_from_url", media):
             result = self.client.post("/process/url", headers=self.headers, params={"url":"https://www.instagram.com/reel/fixture1/"})
-        row = self.assert_completed_note(result, source_thumbnail=thumb)
+        # The platform's picture couldn't be kept: our own first frame, not a link that expires.
+        row = self.assert_completed_note(result)
         self.assertEqual(row["duration_seconds"], 6)
         self.assertEqual(row["platform"], "instagram")
         media.assert_awaited_once()

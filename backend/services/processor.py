@@ -75,16 +75,22 @@ async def _upload_frame_to_storage(note_id: str, frame: dict) -> dict:
 
 
 async def _keep_cover(note_id: str, metadata: dict, work_dir: str, platform: str,
-                      video_id: str | None = None) -> dict:
+                      video_id: str | None = None, url: str | None = None, has_video: bool = False) -> dict:
     """
     Keep the sharpest cover in our bucket and point the note at it straight away, so the
     phone shows it while the rest is still being worked on (services/cover.py).
     Returns the metadata with ``thumbnail`` set to the stored copy.
     """
-    if metadata.get("source_thumbnail"):
+    covers = list(metadata.get("covers") or [])
+    metadata = {k: v for k, v in metadata.items() if k != "covers"}   # links that expire: not worth storing
+    if metadata.get("source_thumbnail") is not None:
         return metadata  # already kept on this run (YouTube, then its caption fallback)
-    links = cover.candidates(platform, metadata.get("thumbnail"), video_id)
-    stored = await cover.store(note_id, links, work_dir, _upload_jpeg)
+    links = cover.candidates(platform, metadata.get("thumbnail"), video_id) + covers
+    links = list(dict.fromkeys(links))
+    # With the video here, our own 720-wide frame is the cover unless the platform has better.
+    stored = await cover.store(note_id, links, work_dir, _upload_jpeg,
+                               cover.VIDEO_MIN_WIDTH if has_video else 540,
+                               reject_square=cover.is_vertical_video(url, platform))
     if not stored:
         return metadata
     metadata = {**metadata, "thumbnail": stored, "source_thumbnail": metadata.get("thumbnail") or ""}
@@ -245,7 +251,7 @@ async def _page_fallback(note_id: str, url: str, platform: str, work_dir: str, b
                          if v and k in ("title", "uploader", "thumbnail", "webpage_url", "duration")})
     await _update_note(note_id, title=(metadata.get("title") or "")[:255],
                  thumbnail_url=metadata.get("thumbnail", ""), metadata=metadata)
-    metadata = await _keep_cover(note_id, metadata, work_dir, platform)
+    metadata = await _keep_cover(note_id, metadata, work_dir, platform, url=url)
 
     frames = []
     raw, cover_path = os.path.join(work_dir, "cover.raw"), os.path.join(work_dir, "cover.jpg")
@@ -387,7 +393,7 @@ async def _run(note_id: str, url: str | None, local_video_path: str | None, keys
             metadata = await youtube.get_metadata(url, video_id)
             await _update_note(note_id, title=metadata.get("title", "")[:255],
                          thumbnail_url=metadata.get("thumbnail", ""), metadata=metadata)
-            metadata = await _keep_cover(note_id, metadata, work_dir, "youtube", video_id)
+            metadata = await _keep_cover(note_id, metadata, work_dir, "youtube", video_id, url=url)
             await _status(note_id, "transcribing", "Fetching YouTube captions...")
             try:
                 transcript_segments = await asyncio.to_thread(youtube.get_transcript, video_id)
@@ -420,7 +426,7 @@ async def _run(note_id: str, url: str | None, local_video_path: str | None, keys
             if video_path:
                 await _update_note(note_id, title=metadata.get("title", "")[:255],
                              thumbnail_url=metadata.get("thumbnail", ""), metadata=metadata)
-                metadata = await _keep_cover(note_id, metadata, work_dir, platform)
+                metadata = await _keep_cover(note_id, metadata, work_dir, platform, url=url, has_video=True)
                 transcript_segments, uploaded_frames = await _analyze_video(note_id, video_path, work_dir)
 
         else:
@@ -473,7 +479,10 @@ async def _run(note_id: str, url: str | None, local_video_path: str | None, keys
             evidence=evidence,
             metadata=metadata,
             duration_seconds=media_duration(metadata),
-            thumbnail_url=choose_note_cover(metadata.get("thumbnail"), uploaded_frames),
+            # The kept cover; else our own first frame (stable, 720 wide), before a platform
+            # link that expires and may be a square crop.
+            thumbnail_url=(metadata.get("thumbnail") if metadata.get("source_thumbnail") is not None
+                           else choose_note_cover(None, uploaded_frames) or metadata.get("thumbnail")),
             important_moments=structured.get("important_moments", []),
             visible_text=structured.get("visible_text", []),
             transcript=[{"start": s["start"], "end": s["end"], "text": s["text"]} for s in transcript_segments],

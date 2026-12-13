@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 COVER_NAME = "cover.jpg"
 MIN_WIDTH = 200          # YouTube answers some missing sizes with a 120x90 grey picture
+VIDEO_MIN_WIDTH = 700    # with the video downloaded, our own frame is 720 wide: only beat it
 MAX_SIDE = 1920          # more than any phone draws a cover at
 
 
@@ -53,11 +54,20 @@ def candidates(platform: str, thumbnail: str | None, video_id: str | None = None
     return [u for u in out if not (u in seen or seen.add(u))]
 
 
-def to_cover_jpeg(src: str, dst: str, min_width: int = MIN_WIDTH) -> bool:
-    """Re-encode as a sharp JPEG; False for pictures narrower than ``min_width``."""
+def is_vertical_video(url: str | None, platform: str | None) -> bool:
+    """Reels, shorts and TikToks are tall: a square picture of one is a crop (Instagram's og:image)."""
+    u = (url or "").lower()
+    return platform == "tiktok" or "/reel" in u or "/shorts/" in u
+
+
+def to_cover_jpeg(src: str, dst: str, min_width: int = MIN_WIDTH, reject_square: bool = False) -> bool:
+    """Re-encode as a sharp JPEG; False for pictures narrower than ``min_width`` (or square crops)."""
     try:
         with Image.open(src) as img:
             if img.width < min_width:
+                return False
+            if reject_square and img.height < img.width * 1.15:
+                logger.info("Cover skipped: %dx%d is a crop of a tall video", img.width, img.height)
                 return False
             img = img.convert("RGB")
             if max(img.size) > MAX_SIDE:
@@ -70,7 +80,7 @@ def to_cover_jpeg(src: str, dst: str, min_width: int = MIN_WIDTH) -> bool:
 
 
 async def store(note_id: str, links: list[str], work_dir: str, upload,
-                min_width: int = MIN_WIDTH) -> str | None:
+                min_width: int = MIN_WIDTH, reject_square: bool = False) -> str | None:
     """
     Download the first link that gives a real picture and keep it in our bucket.
     ``upload(storage_path, local_path) -> public_url | None`` does the storage write.
@@ -81,7 +91,7 @@ async def store(note_id: str, links: list[str], work_dir: str, upload,
     for link in links:
         if not await page_reader.download_image(link, raw):
             continue
-        if not to_cover_jpeg(raw, jpeg, min_width):
+        if not to_cover_jpeg(raw, jpeg, min_width, reject_square):
             continue
         url = await upload(f"{note_id}/{COVER_NAME}", jpeg)
         if url:

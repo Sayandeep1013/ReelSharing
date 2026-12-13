@@ -65,6 +65,20 @@ class CoverJpeg(unittest.TestCase):
         with Image.open(self.path("out.jpg")) as img:
             self.assertEqual((img.format, img.size), ("JPEG", (1080, 1920)))
 
+    def test_square_crop_of_a_reel_is_refused(self):
+        Image.new("RGB", (640, 640)).save(self.path("sq.png"))
+        self.assertFalse(cover.to_cover_jpeg(self.path("sq.png"), self.path("out.jpg"), reject_square=True))
+        self.assertTrue(cover.to_cover_jpeg(self.path("sq.png"), self.path("out.jpg")))  # a photo post may be square
+        Image.new("RGB", (640, 1136)).save(self.path("tall.png"))
+        self.assertTrue(cover.to_cover_jpeg(self.path("tall.png"), self.path("out.jpg"), reject_square=True))
+        self.assertFalse(cover.to_cover_jpeg(self.path("tall.png"), self.path("out.jpg"), min_width=700))
+
+    def test_which_links_are_tall_videos(self):
+        self.assertTrue(cover.is_vertical_video("https://www.instagram.com/reel/A/", "instagram"))
+        self.assertTrue(cover.is_vertical_video("https://youtube.com/shorts/x", "youtube"))
+        self.assertTrue(cover.is_vertical_video("https://www.tiktok.com/@a/video/1", "tiktok"))
+        self.assertFalse(cover.is_vertical_video("https://www.instagram.com/p/A/", "instagram"))
+
     def test_not_a_picture(self):
         with open(self.path("x.bin"), "wb") as fh:
             fh.write(b"not an image")
@@ -113,13 +127,15 @@ class OldCovers(unittest.TestCase):
         self.assertEqual(update["thumbnail_url"], self.KEPT)
         self.assertEqual(update["metadata"]["source_thumbnail"], "https://cdn/old.jpg")
         self.assertEqual(store.await_args.args[4], cover_backfill.MIN_WIDTH)
+        self.assertTrue(store.await_args.kwargs["reject_square"])   # a reel
 
     def test_expired_link_then_yt_dlp_then_page(self):
         ok, update, store = self.run_upgrade(self.row(), [None, None, self.KEPT], listed="https://cdn/new.jpg",
-                                             page={"thumbnail": "https://cdn/page.jpg"})
+                                             page={"thumbnail": "https://cdn/og.jpg",
+                                                   "covers": ["https://cdn/page.jpg", "https://cdn/og.jpg"]})
         self.assertTrue(ok)
         self.assertEqual([c.args[1] for c in store.await_args_list],
-                         [["https://cdn/old.jpg"], ["https://cdn/new.jpg"], ["https://cdn/page.jpg"]])
+                         [["https://cdn/old.jpg"], ["https://cdn/new.jpg"], ["https://cdn/page.jpg", "https://cdn/og.jpg"]])
 
     def test_nothing_found_is_marked_and_left_alone(self):
         ok, update, _ = self.run_upgrade(self.row(), [None, None])

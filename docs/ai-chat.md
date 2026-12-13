@@ -40,6 +40,7 @@ which is what a question falls back to when no model can answer.
 | action | fields | answer |
 |---|---|---|
 | `ask` | `id`, `chat_id` (UUIDs made on the phone), `text`, `note_id?`, `choice?`, `pending`, `zone` | an event stream |
+| `sync` | `since` (cursor or null), `ops` (rename, pin, delete) | chats and messages after the cursor, a new `cursor`, `more` |
 | `chats`, `messages` | `id` for messages | the list |
 | `delete_chat`, `clear_chats` | `id` | `{ok}` |
 | `memory`, `memory_save`, `memory_delete`, `memory_clear` | `id?`, `text` | the facts about the user |
@@ -53,6 +54,34 @@ shown wasn't the answer), then `done` with the stored message, or `error` with a
 **Asking twice is safe.** The question's ID is its identity. If the line drops, the phone sends the
 same ID again and gets the stored answer, or 409 `busy` while it is still being written. A
 question that got no answer is taken back, so trying again works.
+
+### Chats on every device
+
+The account holds every chat; the phone and the website each keep a full copy and read changes with
+`sync`. Each chat row and message records the transaction that last wrote it (`xid`). A device asks
+for rows after the last `(xid, id)` it has, and only below the oldest transaction still running, so a
+row written by a slower transaction is never skipped (`chat_changes`, migration `20261216_chat_sync.sql`).
+Rows may come twice; devices merge by id. Pages hold 200 rows; `more` says there are others.
+
+- `ops` are what the device changed while offline: `{id, type: "rename" | "pin" | "delete", chat_id,
+  title?, pinned?}`. Each is safe to send twice. They are applied before the changes are read.
+- Deleting empties the chat and keeps an empty row with `deleted: true`, so other devices drop it too.
+  Asking in a deleted chat (from a device that was offline) brings it back.
+- The website calls the function from the browser: `cors.ts` allows its address, its Vercel
+  previews and `localhost`.
+
+### Follow-ups
+
+Every question carries, besides the last 4 messages (10 for large models) in full:
+- the older messages as a short list, each question with the start of its answer and the saves it
+  was about (`earlierTurns`, at most 900 characters, newest kept). Quoted, not written by a model,
+  so nothing is made up and a reel's words can't slip in as a summary;
+- the saves the last answer was about, and up to 4 saves talked about before that, with their
+  short names, so "it", "the other one" and "those two" can be resolved;
+- `find_in_chats`, a tool that searches earlier chats ("what did you tell me last week about…").
+
+Each answer has up to 3 suggested next questions in `data.next`, made by rules from what the
+answer was about (one save, several, none, what was done), in Hindi when the question was.
 
 ### Finding the answer
 

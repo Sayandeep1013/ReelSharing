@@ -363,6 +363,115 @@ test("follow-up questions know what the last answer was about", async () => {
   }, { chat_id: chat });
 });
 
+/** Writes a chat straight into the database: [question, answer, saves the answer was about]. */
+async function pastChat(turns: [string, string, string[]][], user = me): Promise<string> {
+  const chat = (await must(db.from("chats").insert({ user_id: user, title: turns[0][0] }).select("id").single())).id;
+  for (const [q, a, saves] of turns) {
+    const question = (await must(db.from("chat_messages").insert({ chat_id: chat, user_id: user, role: "user", text: q }).select("id").single())).id;
+    await must(db.from("chat_messages").insert({
+      chat_id: chat, user_id: user, role: "assistant", reply_to: question, text: a,
+      data: { saves: saves.map((k) => ({ id: ids[k], title: k })) },
+    }).select("id"));
+  }
+  return chat;
+}
+
+test("a long chat: older turns and the saves talked about come along", async () => {
+  const chat_id = await pastChat([
+    ["tell me about the queen sacrifice", "A blitz game that ends with a sacrifice.", ["chess"]],
+    ["and the Shadow Slave one?", "A review of the web novel.", ["slave"]],
+    ["what is a flaw", "Part of the power system.", ["slave"]],
+    ["ok thanks", "Any time.", []],
+  ]);
+  await ask("which of the two was about chess again", (s) => {
+    const last = s.body.messages.at(-1).content;
+    assert.match(last, /Earlier in this chat, oldest first:\n- Asked "tell me about the queen sacrifice"\. Answer: A blitz game/);
+    assert.match(last, /Talked about before that: .*S\d+ "Insane queen sacrifice"/, "an old save keeps its short name");
+    assert.ok(!/Asked "ok thanks"/.test(last), "the newest turns come in full, not twice");
+    return { text: `The queen sacrifice [${refFor(s, "Insane queen")}].` };
+  }, { chat_id });
+});
+
+test("suggested questions follow what the answer was about", async () => {
+  const one = await ask("the queen sacrifice reel", (s) => ({ text: `This one [${refFor(s, "Insane queen")}].` }));
+  assert.deepEqual(one.done.data.next, ["What can I try from it?", "Anything else like it?", "Remind me about it tomorrow at 9"]);
+  const none = await ask("hello", [{ text: "Hi!" }]);
+  assert.deepEqual(none.done.data.next, ["What's still open on my to-dos?", "What did I save this week?"]);
+  const hindi = await ask("नमस्ते", [{ text: "नमस्ते!" }]);
+  assert.match(hindi.done.data.next[0], /[\u0900-\u097F]/);
+});
+
+test("earlier chats can be searched, only the user's own", async () => {
+  await pastChat([["what was the zebra pasta trick", "Salt the water like the sea.", []]]);
+  await pastChat([["zebra secret", "PRIVATE-ZEBRA", []]], other);
+  await ask("what did you tell me about zebra pasta", (s, n) => {
+    if (n === 0) return { calls: [["find_in_chats", { query: "zebra pasta" }]] };
+    assert.match(lastResult(s), /Salt the water like the sea/);
+    assert.ok(!lastResult(s).includes("PRIVATE-ZEBRA"));
+    return { text: "To salt the water like the sea." };
+  });
+});
+
+async function sync(body: Record<string, unknown>, user = me): Promise<Any> {
+  const response = await handle({ action: "sync", ...body }, { store: new Store(db, user), model: () => { throw new Error(); }, embed: null, fetcher: fetch, background: () => {} });
+  assert.equal(response.status, 200);
+  return await response.json();
+}
+
+/** Every page after a cursor, as a device reads them. */
+async function syncAll(since: string | null, ops: unknown[] = [], user = me): Promise<{ chats: Any[]; messages: Any[]; cursor: string; pages: number }> {
+  const out = { chats: [] as Any[], messages: [] as Any[], cursor: since ?? "", pages: 0 };
+  let page = await sync({ since, ops }, user);
+  for (;;) {
+    out.chats.push(...page.chats);
+    out.messages.push(...page.messages);
+    out.cursor = page.cursor;
+    out.pages++;
+    if (!page.more) return out;
+    page = await sync({ since: page.cursor });
+  }
+}
+
+test("chats reach every device: new, renamed, pinned, deleted", async () => {
+  const start = await syncAll(null);
+  const chat_id = await pastChat([["first question", "First answer.", ["chess"]]]);
+  const fresh = await syncAll(start.cursor);
+  assert.deepEqual(fresh.chats.map((c) => c.id), [chat_id]);
+  assert.deepEqual(fresh.messages.map((m) => m.text), ["first question", "First answer."]);
+  assert.equal((await syncAll(fresh.cursor)).messages.length, 0, "nothing twice");
+
+  const rename = { id: crypto.randomUUID(), type: "rename", chat_id, title: "Chess" };
+  const changed = await syncAll(fresh.cursor, [rename, { id: crypto.randomUUID(), type: "pin", chat_id, pinned: true }]);
+  assert.deepEqual(changed.chats.map((c) => [c.title, c.pinned, c.deleted]), [["Chess", true, false]]);
+  await syncAll(changed.cursor, [rename]);
+
+  // Another user can't touch it, and doesn't see it.
+  const theirs = await syncAll(null, [{ id: crypto.randomUUID(), type: "delete", chat_id }], other);
+  assert.ok(!theirs.chats.some((c) => c.id === chat_id));
+  assert.ok(!JSON.stringify(theirs).includes("first question"));
+
+  const gone = await syncAll(changed.cursor, [{ id: crypto.randomUUID(), type: "delete", chat_id }]);
+  assert.deepEqual(gone.chats.map((c) => [c.id, c.deleted, c.title]), [[chat_id, true, ""]]);
+  assert.deepEqual(await new Store(db, me).messages(chat_id), []);
+  assert.ok(!(await new Store(db, me).chats()).some((c) => c.id === chat_id));
+
+  // Asked in from a device that was offline: the chat comes back.
+  const back = await ask("still here?", [{ text: "Yes." }], { chat_id });
+  assert.ok(back.done);
+  assert.equal((await syncAll(gone.cursor)).chats.find((c) => c.id === chat_id)?.deleted, false);
+});
+
+test("a big history comes in pages, each row once", async () => {
+  const before = await syncAll(null);
+  const chat = (await must(db.from("chats").insert({ user_id: me, title: "Long" }).select("id").single())).id;
+  await must(db.from("chat_messages").insert(Array.from({ length: 450 }, (_, i) => ({ chat_id: chat, user_id: me, role: "user", text: `m${i}` }))).select("id"));
+  const all = await syncAll(before.cursor);
+  assert.ok(all.pages >= 3);
+  assert.equal(all.messages.filter((m) => m.chat_id === chat).length, 450);
+  assert.equal(new Set(all.messages.map((m) => m.id)).size, all.messages.length);
+  await must(db.from("chats").delete().eq("id", chat).select("id"));
+});
+
 test("asked from an open save, that save comes first", async () => {
   await ask("summarise this", (s) => {
     assert.match(s.body.messages.at(-1).content, /Open save: S1 "Insane queen sacrifice"/);

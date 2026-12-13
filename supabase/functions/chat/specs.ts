@@ -2,7 +2,7 @@
 // Groq's free tier counts every token.
 import type { ToolSpec } from "./types.ts";
 
-export const READ_TOOLS = ["find_saves", "read_save", "collect_facts", "list_todos", "look_again", "web_search"];
+export const READ_TOOLS = ["find_saves", "read_save", "collect_facts", "list_todos", "look_again", "web_search", "find_in_chats"];
 export const KINDS = ["person", "theme", "technique", "tool", "product", "place", "work", "claim"];
 
 const text = (description: string) => ({ type: "string", description });
@@ -37,6 +37,7 @@ export function toolSpecs(has: { web: boolean; eyes: boolean }): ToolSpec[] {
     spec("list_todos", "To-dos in the saves, and reminders.", {
       include_done: { type: "boolean" }, about: text("Only to-dos about this"),
     }, []),
+    spec("find_in_chats", "Search what was said in the user's earlier chats with you.", { query: text("Words to look for") }, ["query"]),
     ...(has.eyes
       ? [spec("look_again", "Look at a save's pictures again. Only when read_save doesn't say what was visible.", {
         save: REF, question: text("What to look for in the pictures"),

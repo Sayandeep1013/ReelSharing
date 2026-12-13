@@ -56,21 +56,35 @@ final class ReminderViews {
     }
 
     static void pick(Activity activity, String noteId, Runnable changed) {
-        Calendar evening = at(0, 19);
-        Sheet sheet = new Sheet(activity).sticker("Reminder", Sheet.SIGNAL).title("When should I remind you?");
-        if (evening.getTimeInMillis() > System.currentTimeMillis() + 30 * 60_000L) {
-            sheet.secondary("This evening, " + clock(activity, evening), () -> set(activity, noteId, evening, changed));
+        // The mockup's sheet: "Remind me", the save, then four times with the hour at the end of each row.
+        android.app.Dialog[] shown = new android.app.Dialog[1];
+        android.widget.LinearLayout rows = new android.widget.LinearLayout(activity);
+        rows.setOrientation(android.widget.LinearLayout.VERTICAL);
+        Calendar tonight = at(0, 20);
+        if (tonight.getTimeInMillis() > System.currentTimeMillis() + 30 * 60_000L) {
+            rows.addView(time(activity, "moon", "Tonight", clock(activity, tonight), shown, () -> set(activity, noteId, tonight, changed)));
         }
         Calendar tomorrow = at(1, 9);
-        Calendar saturday = at(1, 9);
+        rows.addView(time(activity, "sunrise", "Tomorrow", clock(activity, tomorrow), shown, () -> set(activity, noteId, tomorrow, changed)));
+        Calendar saturday = at(1, 10);
         while (saturday.get(Calendar.DAY_OF_WEEK) != Calendar.SATURDAY) saturday.add(Calendar.DATE, 1);
-        Calendar week = at(7, 9);
-        sheet.secondary("Tomorrow, " + clock(activity, tomorrow), () -> set(activity, noteId, tomorrow, changed))
-                .secondary(when(activity, saturday.getTimeInMillis()), () -> set(activity, noteId, saturday, changed))
-                .secondary("In a week, " + clock(activity, week), () -> set(activity, noteId, week, changed))
-                .secondary("Pick a day and time…", () -> choose(activity, noteId, changed))
-                .link("Not now", () -> { });
-        Dialogs.show(activity, sheet.create());
+        rows.addView(time(activity, "calendar", "Saturday", clock(activity, saturday), shown, () -> set(activity, noteId, saturday, changed)));
+        rows.addView(time(activity, "clock", "Pick a time", "", shown, () -> choose(activity, noteId, changed)));
+        org.json.JSONObject note = Vault.get(activity).note(noteId);
+        Sheet sheet = new Sheet(activity).title("Remind me");
+        if (note != null) sheet.message(Labels.title(note));
+        shown[0] = sheet.view(rows).create();
+        Dialogs.show(activity, shown[0]);
+    }
+
+    private static android.view.View time(Activity activity, String icon, String name, String hour,
+                                          android.app.Dialog[] shown, Runnable then) {
+        android.widget.LinearLayout row = Rows.link(activity, icon, name, null, hour, v -> {
+            Dialogs.dismiss(shown[0]);
+            then.run();
+        });
+        row.removeViewAt(row.getChildCount() - 1);   // a time, not a page: no arrow
+        return row;
     }
 
     private static String clock(Activity activity, Calendar at) {

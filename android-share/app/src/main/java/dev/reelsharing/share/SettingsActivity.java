@@ -46,40 +46,44 @@ public final class SettingsActivity extends Activity {
         int y = screen.scroll.getScrollY();
         screen.clear();
 
-        heading("Look and feel", 4);
-        screen.add(Rows.box(this, "Colour", swatches()), 10);
-        screen.add(Rows.box(this, "Open the app on", Rows.segments(this, Look.STARTS, Look.start(this),
-                v -> { Look.set(this, "start", v); render(); })), 8);
-        screen.add(Rows.toggle(this, "vibrate", "Vibrate on swipes", null, Look.vibrate(this),
-                on -> Look.setOn(this, "vibrate", on)), 8);
+        heading("Look and feel", 8);
+        LinearLayout look = Rows.list(this);
+        look.addView(Rows.box(this, "Colour", swatches()));
+        look.addView(Rows.box(this, "Open the app on", Rows.segments(this, Look.STARTS, Look.start(this),
+                v -> { Look.set(this, "start", v); render(); })));
+        look.addView(Rows.toggle(this, "vibrate", "Vibrate on swipes", null, Look.vibrate(this),
+                on -> Look.setOn(this, "vibrate", on)));
+        screen.add(look, 0);
 
         heading("Swiping a to-do", 26);
-        screen.add(Rows.box(this, "Right", Rows.segments(this, Look.RIGHT, Look.right(this),
-                v -> { Look.set(this, "right", v); render(); })), 10);
-        screen.add(Rows.box(this, "Left", Rows.segments(this, Look.LEFT, Look.left(this),
-                v -> { Look.set(this, "left", v); render(); })), 8);
+        LinearLayout swipes = Rows.list(this);
+        swipes.addView(Rows.box(this, "Right", Rows.segments(this, Look.RIGHT, Look.right(this),
+                v -> { Look.set(this, "right", v); render(); })));
+        swipes.addView(Rows.box(this, "Left", Rows.segments(this, Look.LEFT, Look.left(this),
+                v -> { Look.set(this, "left", v); render(); })));
+        screen.add(swipes, 0);
 
         heading("Notifications", 26);
-        LinearLayout notes = MenuSheet.group(this);
+        LinearLayout notes = Rows.list(this);
         notes.addView(Rows.toggle(this, "circle-check", "When a save is ready", null, Look.notifyReady(this),
                 on -> Look.setOn(this, "ready", on)));
         notes.addView(Rows.toggle(this, "bell", "Reminders", null, Look.notifyReminders(this),
                 on -> { Look.setOn(this, "reminders", on); Reminders.arm(getApplicationContext()); }));
         notes.addView(Rows.toggle(this, "sunrise", "Sunday pick", "One forgotten save a week", Look.sundayPick(this),
                 on -> Look.setOn(this, "sunday", on)));
-        screen.add(notes, 10);
+        screen.add(notes, 0);
 
         heading("AI", 26);
-        LinearLayout ai = MenuSheet.group(this);
+        LinearLayout ai = Rows.list(this);
         ai.addView(Rows.link(this, "key-round", "AI keys", null, null, v -> KeysActivity.open(this)));
-        ai.addView(Rows.link(this, "sliders-horizontal", "Who answers in chat", null, null,
+        ai.addView(Rows.link(this, "sliders-horizontal", "Who answers in chat", null, "Automatic",
                 v -> startActivity(new Intent(this, ChatSettingsActivity.class))));
         ai.addView(Rows.link(this, "brain", "What I know about you", null, null,
                 v -> startActivity(new Intent(this, MemoryActivity.class))));
-        screen.add(ai, 10);
+        screen.add(ai, 0);
 
         heading("Your saves", 26);
-        LinearLayout saves = MenuSheet.group(this);
+        LinearLayout saves = Rows.list(this);
         saves.addView(Rows.item(this, "refresh-cw", "Sync now", syncLine(), null, v -> syncNow()));
         saves.addView(Rows.item(this, "download", "Save a copy", "All your saves in one file", null, v -> saveCopy()));
         long covers = Images.size(this);
@@ -89,16 +93,16 @@ public final class SettingsActivity extends Activity {
                     Toast.makeText(this, "Covers cleared", Toast.LENGTH_SHORT).show();
                     render();
                 }));
-        screen.add(saves, 10);
+        screen.add(saves, 0);
 
         heading("App", 26);
-        LinearLayout app = MenuSheet.group(this);
+        LinearLayout app = Rows.list(this);
         app.addView(Rows.link(this, "smartphone", "Updates", UpdateNotice.available(this) ? "A new version is ready" : null,
                 BuildConfig.VERSION_NAME, v -> startActivity(new Intent(this, UpdateActivity.class))));
         app.addView(Rows.link(this, "external-link", "Open on the web", null, null,
                 v -> Tabs.open(this, ReelClient.WEB + "/dashboard")));
         if (client.hasSession()) app.addView(Rows.item(this, "log-out", "Sign out", null, null, v -> confirmSignOut()));
-        screen.add(app, 10);
+        screen.add(app, 0);
 
         TextView version = Sheet.text(this, "ReelSharing " + BuildConfig.VERSION_NAME, 12, Sheet.MUTED, Sheet.BODY);
         version.setGravity(Gravity.CENTER);
@@ -107,7 +111,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void heading(String text, int topDp) {
-        screen.add(Sheet.text(this, text, 13, Sheet.MUTED, Sheet.BOLD), topDp);
+        screen.add(Rows.heading(this, text, 0), topDp);
     }
 
     /** One round swatch per colour; the picked one has a ring. The app redraws in it at once. */
@@ -117,12 +121,12 @@ public final class SettingsActivity extends Activity {
         for (int i = 0; i < Look.COLOURS.length; i++) {
             String name = Look.COLOURS[i];
             boolean on = name.equals(current);
-            LinearLayout cell = Sheet.column(this, 6);
+            LinearLayout cell = Sheet.column(this, 8);
             cell.setGravity(Gravity.CENTER_HORIZONTAL);
             View dot = new View(this);
-            dot.setBackground(Sheet.shape(Look.COLOUR_VALUES[i], Sheet.px(this, 17), on ? Sheet.px(this, 3) : 0, Sheet.TEXT));
-            cell.addView(dot, new LinearLayout.LayoutParams(Sheet.px(this, 34), Sheet.px(this, 34)));
-            cell.addView(Sheet.text(this, name, 11, on ? Sheet.TEXT : Sheet.MUTED, Sheet.BODY));
+            dot.setBackground(swatch(Look.COLOUR_VALUES[i], on));
+            cell.addView(dot, new LinearLayout.LayoutParams(Sheet.px(this, 52), Sheet.px(this, 52)));
+            cell.addView(Sheet.text(this, name, 12, on ? Sheet.TEXT : Sheet.MUTED, on ? Sheet.BOLD : Sheet.BODY));
             cell.setContentDescription(name + (on ? ", picked" : ""));
             cell.setSelected(on);
             cell.setOnClickListener(v -> {
@@ -133,6 +137,25 @@ public final class SettingsActivity extends Activity {
             row.addView(cell, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         }
         return row;
+    }
+
+    /** A 42 dp dot; the picked one gets a 2 dp ring 3 dp out, the mockup's double shadow. */
+    private android.graphics.drawable.Drawable swatch(int colour, boolean on) {
+        android.graphics.drawable.GradientDrawable dot = new android.graphics.drawable.GradientDrawable();
+        dot.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        dot.setColor(colour);
+        int five = Sheet.px(this, 5);
+        if (!on) {
+            return new android.graphics.drawable.InsetDrawable(dot, five);
+        }
+        android.graphics.drawable.GradientDrawable ring = new android.graphics.drawable.GradientDrawable();
+        ring.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        ring.setColor(Sheet.BG);
+        ring.setStroke(Sheet.px(this, 2), Sheet.TEXT);
+        android.graphics.drawable.LayerDrawable both = new android.graphics.drawable.LayerDrawable(
+                new android.graphics.drawable.Drawable[]{ring, dot});
+        both.setLayerInset(1, five, five, five, five);
+        return both;
     }
 
     private String syncLine() {

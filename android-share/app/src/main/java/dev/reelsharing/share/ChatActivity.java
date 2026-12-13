@@ -57,6 +57,7 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
     private LinearLayout chips;  // the save it's about, or model names while typing "@"
     private TextView liveStatus;
     private LinearLayout about;   // "Talking about" and the covers of the saves the last answer was about
+    private TextView heading;     // the chat's name in the header: its first question
     private TextView liveText;
 
     /** A new chat about one save. */
@@ -126,8 +127,14 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
     private View header() {
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.addView(Headers.back(this, "BACK"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        bar.addView(Icons.button(this, "message-circle-plus", "New chat", v -> newChat()));
+        // As in the mockup: back, then the chat's question as its name. New chat and the rest are under "⋯".
+        bar.addView(Icons.button(this, "arrow-left", "Back", v -> finish()),
+                new LinearLayout.LayoutParams(Sheet.px(this, 44), Sheet.px(this, 44)));
+        heading = Sheet.text(this, "", 25, Sheet.TEXT, Sheet.HEAD);
+        heading.setSingleLine(true);
+        heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        heading.setPadding(Sheet.px(this, 6), 0, Sheet.px(this, 4), 0);
+        bar.addView(heading, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         View[] menu = new View[1];
         menu[0] = Icons.button(this, "ellipsis", "Menu", v -> menu(menu[0]));
         bar.addView(menu[0]);
@@ -207,12 +214,16 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
 
     private void menu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
-        menu.getMenu().add(0, 1, 0, "Earlier chats");
-        menu.getMenu().add(0, 2, 1, "What I know about you");
-        menu.getMenu().add(0, 3, 2, "Chat settings");
-        menu.getMenu().add(0, 4, 3, "AI keys");
+        menu.getMenu().add(0, 5, 0, "New chat");
+        menu.getMenu().add(0, 6, 1, "Who answers this question");
+        menu.getMenu().add(0, 1, 2, "Earlier chats");
+        menu.getMenu().add(0, 2, 3, "What I know about you");
+        menu.getMenu().add(0, 3, 4, "Chat settings");
+        menu.getMenu().add(0, 4, 5, "AI keys");
         menu.setOnMenuItemClickListener(item -> {
-            if (item.getItemId() == 1) startActivity(new Intent(this, ChatsActivity.class));
+            if (item.getItemId() == 5) newChat();
+            else if (item.getItemId() == 6) pickModel();
+            else if (item.getItemId() == 1) startActivity(new Intent(this, ChatsActivity.class));
             else if (item.getItemId() == 2) startActivity(new Intent(this, MemoryActivity.class));
             else if (item.getItemId() == 3) startActivity(new Intent(this, ChatSettingsActivity.class));
             else KeysActivity.open(this);
@@ -234,17 +245,17 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
 
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.BOTTOM);
-        row.setPadding(Sheet.px(this, 14), Sheet.px(this, 4), Sheet.px(this, 6), Sheet.px(this, 6));
-        row.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(this, 18), Sheet.px(this, 1), Sheet.LINE));
+        row.setPadding(Sheet.px(this, 17), Sheet.px(this, 6), Sheet.px(this, 6), Sheet.px(this, 6));
+        row.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(this, 16), 0, 0));
         LinearLayout typing = new LinearLayout(this);
         typing.setOrientation(LinearLayout.VERTICAL);
         input = new EditText(this);
         input.setHint("Ask your saves");
         input.setHintTextColor(Sheet.MUTED);
         input.setTextColor(Sheet.TEXT);
-        input.setTextSize(16);
+        input.setTextSize(15);
         input.setBackground(null);
-        input.setPadding(0, Sheet.px(this, 8), 0, Sheet.px(this, 2));
+        input.setPadding(0, Sheet.px(this, 10), 0, Sheet.px(this, 10));
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         input.setMaxLines(5);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(MAX_QUESTION)});
@@ -264,11 +275,12 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         row.addView(typing, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
 
-        send = Sheet.text(this, "↑", 22, Sheet.BG, Sheet.BOLD);
-        send.setGravity(Gravity.CENTER);
+        send = Sheet.text(this, "", 1, Sheet.BG, Sheet.BOLD);
+        send.setGravity(Gravity.CENTER_HORIZONTAL);
+        send.setPadding(0, Sheet.px(this, 10), 0, 0);
         send.setContentDescription("Send");
         send.setOnClickListener(v -> ask(input.getText().toString()));
-        row.addView(send, new LinearLayout.LayoutParams(Sheet.px(this, 44), Sheet.px(this, 44)));
+        row.addView(send, new LinearLayout.LayoutParams(Sheet.px(this, 42), Sheet.px(this, 42)));
         box.addView(row, Sheet.wide(this, 0));
         paintSend();
         paintChips();
@@ -278,8 +290,12 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
     private void paintSend() {
         if (send == null) return;
         boolean ready = Chat.live == null && !input.getText().toString().trim().isEmpty();
-        send.setBackground(Sheet.shape(ready ? Sheet.SIGNAL : Sheet.RAISED, Sheet.px(this, 14), 0, 0));
-        send.setTextColor(ready ? Sheet.BG : Sheet.MUTED);
+        // Orange square with an arrow, as in the mockup; it dims while there's nothing to send.
+        send.setBackground(Sheet.shape(Sheet.SIGNAL, Sheet.px(this, 12), 0, 0));
+        android.graphics.drawable.Drawable arrow = Icons.drawable(this, "arrow-up", Sheet.BG);
+        arrow.setBounds(0, 0, Sheet.px(this, 22), Sheet.px(this, 22));
+        send.setCompoundDrawables(null, arrow, null, null);
+        send.setAlpha(ready ? 1f : 0.45f);
     }
 
     private void paintModel() {
@@ -287,6 +303,8 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
         JSONObject one = choice == null ? null : modelById(choice);
         model.setText((one == null ? "AUTOMATIC" : one.optString("name").toUpperCase(Locale.ROOT) + ", THIS QUESTION") + "  ▾");
         model.setTextColor(one == null ? Sheet.MUTED : Sheet.SIGNAL);
+        // Only shown once a model is picked for this question (from "⋯" or by typing @); the mockup's box is bare.
+        model.setVisibility(one == null ? View.GONE : View.VISIBLE);
         model.setContentDescription("Model: " + (one == null ? "automatic" : one.optString("name")));
     }
 
@@ -397,6 +415,7 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
         liveText = null;
         List<ChatStore.Message> messages = store.messages(chatId);
         paintSend();
+        paintHeading(messages);
         if (messages.isEmpty()) {
             paintAbout(messages);
             empty();
@@ -407,7 +426,7 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
                 screen.add(ChatViews.answer(this, m, this), 14);
                 continue;
             }
-            screen.add(ChatViews.question(this, m), screen.column.getChildCount() == 0 ? 0 : 34);
+            screen.add(ChatViews.question(this, m), screen.column.getChildCount() == 0 ? 0 : 18);
             if (Chat.live != null && Chat.live.questionId.equals(m.id)) {
                 liveStatus = ChatViews.mono(this, "", Sheet.MUTED);
                 Sheet.pulse(liveStatus);
@@ -422,10 +441,24 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
         ChatStore.Message last = messages.get(messages.size() - 1);
         if (!last.mine() && Chat.live == null) {
             View next = nextQuestions(last);
-            if (next != null) screen.add(next, 14);
+            if (next != null) {
+                // The follow-ups wait at the bottom, just above the box, as in the mockup.
+                screen.column.addView(new View(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+                screen.add(next, 14);
+            }
         }
         paintAbout(messages);
         if (follow) toBottom(); else Scrolls.keep(screen.scroll, y);
+    }
+
+    /** The header's name: the chat's own title if it was renamed, else its first question. */
+    private void paintHeading(List<ChatStore.Message> messages) {
+        if (heading == null) return;
+        String name = "";
+        for (ChatStore.Summary s : store.chats()) if (s.id.equals(chatId)) name = s.title;
+        if (name == null || name.isEmpty()) for (ChatStore.Message m : messages) if (m.mine()) { name = m.text; break; }
+        heading.setText(name == null ? "" : name.replace('\n', ' '));
+        if (input != null) input.setHint(messages.isEmpty() ? "Ask your saves" : "Ask a follow-up");
     }
 
     /** Nothing asked yet: what this can do, as questions about the user's own saves. */

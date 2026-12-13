@@ -45,6 +45,8 @@ final class ChatStore {
         boolean pinned;
         /** The start of the last answer, for the list of chats. */
         String last = "";
+        /** The first save the chat's answers were about, for its cover in lists; null when none. */
+        String noteId;
     }
 
     List<Message> messages(String chatId) {
@@ -84,7 +86,9 @@ final class ChatStore {
         try (Cursor c = db.rawQuery(
                 "SELECT c.chat_id, MAX(c.created_at),"
                         + " (SELECT text FROM chat q WHERE q.chat_id = c.chat_id AND q.role = 'user' ORDER BY q.created_at LIMIT 1),"
-                        + " (SELECT text FROM chat a WHERE a.chat_id = c.chat_id AND a.role = 'assistant' ORDER BY a.created_at DESC LIMIT 1)"
+                        + " (SELECT text FROM chat a WHERE a.chat_id = c.chat_id AND a.role = 'assistant' ORDER BY a.created_at DESC LIMIT 1),"
+                        + " (SELECT data FROM chat d WHERE d.chat_id = c.chat_id AND d.role = 'assistant' AND d.data LIKE '%\"saves\"%'"
+                        + " ORDER BY d.created_at LIMIT 1)"
                         + " FROM chat c GROUP BY c.chat_id", null)) {
             while (c.moveToNext()) {
                 Summary s = new Summary();
@@ -92,6 +96,7 @@ final class ChatStore {
                 s.at = c.getLong(1);
                 s.title = c.isNull(2) ? "Chat" : c.getString(2);
                 s.last = c.isNull(3) ? "" : c.getString(3);
+                s.noteId = firstSave(c.isNull(4) ? null : c.getString(4));
                 all.put(s.id, s);
             }
         }
@@ -111,6 +116,18 @@ final class ChatStore {
         List<Summary> out = new ArrayList<>(all.values());
         java.util.Collections.sort(out, (a, b) -> Long.compare(b.at, a.at));
         return out;
+    }
+
+    private static String firstSave(String data) {
+        if (data == null) return null;
+        try {
+            JSONArray saves = new JSONObject(data).optJSONArray("saves");
+            JSONObject first = saves == null ? null : saves.optJSONObject(0);
+            String id = first == null ? "" : first.optString("id");
+            return id.isEmpty() ? null : id;
+        } catch (org.json.JSONException e) {
+            return null;
+        }
     }
 
     /** Chats with a question or answer containing every word, the last used first. */

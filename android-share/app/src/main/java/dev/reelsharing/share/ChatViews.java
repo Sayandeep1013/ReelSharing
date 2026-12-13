@@ -21,6 +21,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.graphics.drawable.GradientDrawable;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -43,15 +44,68 @@ final class ChatViews {
     }
 
     /** On the home screen: looks like a message box, opens the chat. */
+    /** The mockup's ask box: "Ask your saves" in a filled bar, an orange square with an arrow at the end. */
     static View askBar(Activity activity) {
-        TextView bar = Sheet.text(activity, "Ask your saves anything…", 15, Sheet.MUTED, Sheet.BODY);
-        int pad = Sheet.px(activity, 16);
-        bar.setPadding(pad, Sheet.px(activity, 15), pad, Sheet.px(activity, 15));
-        bar.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(activity, 14), Sheet.px(activity, 1), Sheet.SIGNAL));
+        LinearLayout bar = new LinearLayout(activity);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(Sheet.px(activity, 17), Sheet.px(activity, 6), Sheet.px(activity, 6), Sheet.px(activity, 6));
+        bar.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 16), 0, 0));
+        bar.setForeground(Sheet.ripple(activity, Sheet.px(activity, 16)));
+        TextView words = Sheet.text(activity, "Ask your saves", 15, Sheet.MUTED, Sheet.BODY);
+        words.setSingleLine(true);
+        bar.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        android.widget.FrameLayout send = new android.widget.FrameLayout(activity);
+        send.setBackground(Sheet.shape(Sheet.SIGNAL, Sheet.px(activity, 12), 0, 0));
+        send.addView(Icons.view(activity, "arrow-up", Sheet.BG, 22));
+        bar.addView(send, new LinearLayout.LayoutParams(Sheet.px(activity, 42), Sheet.px(activity, 42)));
         bar.setContentDescription("Ask your saves");
-        bar.setSingleLine(true);
         bar.setOnClickListener(v -> activity.startActivity(new Intent(activity, ChatActivity.class)));
         return bar;
+    }
+
+    /** A chat in a list: its question, the start of the answer, and the cover of the save it was about. */
+    static LinearLayout past(Activity activity, ChatStore.Summary s, View.OnClickListener click) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, Sheet.px(activity, 10), 0, Sheet.px(activity, 10));
+        row.setBackground(Sheet.ripple(activity, Sheet.px(activity, 10)));
+        LinearLayout words = new LinearLayout(activity);
+        words.setOrientation(LinearLayout.VERTICAL);
+        String title = s.title == null || s.title.isEmpty() ? "A chat" : s.title;
+        TextView name = Sheet.text(activity, title, 15, Sheet.TEXT, Sheet.BOLD);
+        name.setMaxLines(2);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        words.addView(name);
+        String last = s.last == null ? "" : s.last.replace('\n', ' ').trim();
+        if (!last.isEmpty()) {
+            TextView preview = Sheet.text(activity, last, 13, Sheet.MUTED, Sheet.BODY);
+            preview.setSingleLine(true);
+            preview.setEllipsize(TextUtils.TruncateAt.END);
+            words.addView(preview);
+        }
+        row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (s.pinned) {
+            android.widget.ImageView pin = Icons.view(activity, "pin", Sheet.MUTED, 16);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(Sheet.px(activity, 16), Sheet.px(activity, 16));
+            p.leftMargin = Sheet.px(activity, 8);
+            row.addView(pin, p);
+        }
+        JSONObject note = s.noteId == null ? null : Vault.get(activity).note(s.noteId);
+        String url = note == null ? null : Labels.cover(note);
+        if (url != null) {
+            android.widget.ImageView cover = new android.widget.ImageView(activity);
+            cover.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+            cover.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 6), 0, 0));
+            cover.setClipToOutline(true);
+            cover.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            Images.load(cover, url, Sheet.px(activity, 48));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(Sheet.px(activity, 36), Sheet.px(activity, 48));
+            p.leftMargin = Sheet.px(activity, 13);
+            row.addView(cover, p);
+        }
+        row.setContentDescription(title + (s.pinned ? ", pinned" : "") + ". " + last);
+        row.setOnClickListener(click);
+        return row;
     }
 
     // ── A question ─────────────────────────────────────────────────────────
@@ -67,10 +121,15 @@ final class ChatViews {
             tag.setPadding(0, 0, 0, Sheet.px(activity, 6));
             box.addView(tag, wrap());
         }
-        TextView text = Sheet.text(activity, m.text, 16, Sheet.TEXT, Sheet.BODY);
-        text.setPadding(Sheet.px(activity, 14), Sheet.px(activity, 11), Sheet.px(activity, 14), Sheet.px(activity, 11));
-        text.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 16), 0, 0));
-        text.setMaxWidth(Math.round(activity.getResources().getDisplayMetrics().widthPixels * 0.8f));
+        TextView text = Sheet.text(activity, m.text, 15, Sheet.TEXT, Sheet.BODY);
+        text.setPadding(Sheet.px(activity, 15), Sheet.px(activity, 11), Sheet.px(activity, 15), Sheet.px(activity, 11));
+        // The mockup's bubble: round on three corners, nearly square at the bottom right.
+        GradientDrawable bubble = new GradientDrawable();
+        bubble.setColor(Sheet.RAISED);
+        float r = Sheet.px(activity, 17), small = Sheet.px(activity, 5);
+        bubble.setCornerRadii(new float[]{r, r, r, r, small, small, r, r});
+        text.setBackground(bubble);
+        text.setMaxWidth(Math.round((activity.getResources().getDisplayMetrics().widthPixels - Sheet.px(activity, 40)) * 0.82f));
         text.setOnLongClickListener(v -> copy(activity, m.text));
         box.addView(text, wrap());
         return box;
@@ -109,8 +168,8 @@ final class ChatViews {
     // ── An answer ──────────────────────────────────────────────────────────
 
     static TextView body(Activity activity) {
-        TextView text = Sheet.text(activity, "", 16, Sheet.TEXT, Sheet.BODY);
-        text.setLineSpacing(Sheet.px(activity, 4), 1f);
+        TextView text = Sheet.text(activity, "", 15, Sheet.TEXT, Sheet.BODY);
+        text.setLineSpacing(Sheet.px(activity, 3), 1f);
         return text;
     }
 
@@ -126,7 +185,7 @@ final class ChatViews {
         if (m.data.optBoolean("cut_off")) {
             LinearLayout row = new LinearLayout(activity);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.addView(mono(activity, "CUT OFF   ", Sheet.MUTED));
+            row.addView(Sheet.text(activity, "Cut off.   ", 13, Sheet.MUTED, Sheet.BODY));
             row.addView(CollectionViews.chip(activity, "Try again", true, v -> host.askAgain(m)));
             box.addView(row, Sheet.wide(activity, 12));
         }
@@ -134,18 +193,18 @@ final class ChatViews {
         JSONArray actions = list(m.data, "actions");
         for (int i = 0; i < actions.length(); i++) {
             JSONObject action = actions.optJSONObject(i);
-            if (action != null) box.addView(action(activity, m, action, host), Sheet.wide(activity, i == 0 ? 16 : 8));
+            if (action != null) box.addView(action(activity, m, action, host), Sheet.wide(activity, 9));
         }
 
-        if (saves.length() > 0) box.addView(saves(activity, saves), Sheet.wide(activity, 16));
+        if (saves.length() > 0) box.addView(saves(activity, saves), Sheet.wide(activity, 9));
 
         JSONArray others = list(m.data, "others");
         if (others.length() > 0) {
-            box.addView(mono(activity, "NOT THE ONE? IT COULD ALSO BE", Sheet.MUTED), Sheet.wide(activity, 16));
+            box.addView(Sheet.text(activity, "Not the one? It could also be", 13, Sheet.MUTED, Sheet.BODY), Sheet.wide(activity, 14));
             for (int i = 0; i < others.length(); i++) {
                 JSONObject other = others.optJSONObject(i);
                 if (other == null) continue;
-                box.addView(save(activity, 0, other.optString("id"), other.optString("title")), Sheet.wide(activity, 8));
+                box.addView(save(activity, 0, other.optString("id"), other.optString("title")), Sheet.wide(activity, 9));
             }
         }
 
@@ -162,17 +221,11 @@ final class ChatViews {
             box.addView(row, Sheet.wide(activity, i == 0 ? 12 : 0));
         }
 
-        StringBuilder foot = new StringBuilder(m.data.optString("model").toUpperCase(Locale.ROOT));
-        JSONObject coverage = m.data.optJSONObject("coverage");
-        if (coverage != null) {
-            foot.append(foot.length() > 0 ? "   ·   " : "").append("FROM ").append(coverage.optInt("read"))
-                    .append(" OF ").append(coverage.optInt("total")).append(coverage.optInt("total") == 1 ? " SAVE" : " SAVES");
-        }
         JSONObject instead = m.data.optJSONObject("instead");
         if (instead != null) {
-            foot.append('\n').append((instead.optString("wanted") + " " + instead.optString("why")).toUpperCase(Locale.ROOT));
+            String why = (instead.optString("wanted") + " " + instead.optString("why")).trim();
+            if (!why.isEmpty()) box.addView(Sheet.text(activity, why, 12.5f, Sheet.MUTED, Sheet.BODY), Sheet.wide(activity, 12));
         }
-        if (foot.length() > 0) box.addView(mono(activity, foot.toString(), Sheet.MUTED), Sheet.wide(activity, 14));
         return box;
     }
 
@@ -207,7 +260,7 @@ final class ChatViews {
 
     /** The saves an answer came from, numbered as in its text. */
     private static View saves(Activity activity, JSONArray saves) {
-        LinearLayout box = Sheet.column(activity, 8);
+        LinearLayout box = Sheet.column(activity, 9);
         boolean all = saves.length() <= SHOWN_SAVES + 1;
         for (int i = 0; i < saves.length(); i++) {
             JSONObject save = saves.optJSONObject(i);
@@ -217,7 +270,7 @@ final class ChatViews {
             box.addView(row);
         }
         if (!all) {
-            TextView more = mono(activity, "+ " + (saves.length() - SHOWN_SAVES) + " MORE", Sheet.SIGNAL);
+            TextView more = Sheet.text(activity, (saves.length() - SHOWN_SAVES) + " more", 14, Sheet.SIGNAL, Sheet.BOLD);
             more.setPadding(0, Sheet.px(activity, 8), 0, Sheet.px(activity, 8));
             more.setOnClickListener(v -> {
                 for (int i = 0; i < box.getChildCount(); i++) box.getChildAt(i).setVisibility(View.VISIBLE);
@@ -233,32 +286,27 @@ final class ChatViews {
         JSONObject note = Vault.get(activity).note(id);
         LinearLayout row = new LinearLayout(activity);
         row.setGravity(Gravity.CENTER_VERTICAL);
+        // The mockup's save card: cover, title, and when it was saved.
         int pad = Sheet.px(activity, 8);
-        row.setPadding(pad, pad, Sheet.px(activity, 12), pad);
-        row.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(activity, 12), 0, 0));
-        if (number > 0) {
-            TextView digit = Sheet.text(activity, String.valueOf(number), 12, Sheet.SIGNAL, Sheet.MONO);
-            digit.setGravity(Gravity.CENTER);
-            digit.setMinWidth(Sheet.px(activity, 24));
-            row.addView(digit);
-        }
+        row.setPadding(pad, pad, Sheet.px(activity, 13), pad);
+        row.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(activity, 13), 0, 0));
+        row.setForeground(Sheet.ripple(activity, Sheet.px(activity, 13)));
         ImageView cover = new ImageView(activity);
         cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        cover.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 6), 0, 0));
+        cover.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 7), 0, 0));
         cover.setClipToOutline(true);
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(Sheet.px(activity, 36), Sheet.px(activity, 48));
-        size.leftMargin = Sheet.px(activity, number > 0 ? 4 : 0);
-        row.addView(cover, size);
+        row.addView(cover, new LinearLayout.LayoutParams(Sheet.px(activity, 38), Sheet.px(activity, 50)));
         if (note != null) Images.load(cover, Labels.cover(note), Sheet.px(activity, 80));
 
         LinearLayout words = new LinearLayout(activity);
         words.setOrientation(LinearLayout.VERTICAL);
         words.setPadding(Sheet.px(activity, 12), 0, 0, 0);
-        TextView name = Sheet.text(activity, note == null ? title : Labels.title(note), 14, Sheet.TEXT, Sheet.BOLD);
+        TextView name = Sheet.text(activity, note == null ? title : Labels.title(note), 15, Sheet.TEXT, Sheet.BOLD);
         name.setMaxLines(2);
         name.setEllipsize(TextUtils.TruncateAt.END);
         words.addView(name);
-        words.addView(mono(activity, note == null ? "DELETED" : Labels.platform(note.optString("platform", null)), Sheet.MUTED));
+        String when = note == null ? "Deleted" : Times.saved(note);
+        if (!when.isEmpty()) words.addView(Sheet.text(activity, when, 12.5f, Sheet.MUTED, Sheet.BODY));
         row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         if (note == null) row.setAlpha(0.55f);
         row.setOnClickListener(v -> open(activity, id));
@@ -281,15 +329,19 @@ final class ChatViews {
         String state = outcome == null ? "" : outcome.optString("s");
         LinearLayout row = new LinearLayout(activity);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(Sheet.px(activity, 14), Sheet.px(activity, 10), Sheet.px(activity, 6), Sheet.px(activity, 10));
-        row.setBackground(Sheet.shape(0, Sheet.px(activity, 12), Sheet.px(activity, 1), Sheet.LINE));
+        // The mockup's "did" card: an orange icon, what was done, and Undo.
+        row.setPadding(Sheet.px(activity, 13), Sheet.px(activity, 12), Sheet.px(activity, 5), Sheet.px(activity, 12));
+        row.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(activity, 13), 0, 0));
+        row.addView(Icons.view(activity, actionIcon(action.optString("type")), Sheet.SIGNAL, 22),
+                new LinearLayout.LayoutParams(Sheet.px(activity, 22), Sheet.px(activity, 22)));
 
         LinearLayout words = new LinearLayout(activity);
         words.setOrientation(LinearLayout.VERTICAL);
-        words.addView(Sheet.text(activity, action.optString("label"), 14, Sheet.TEXT, Sheet.BOLD));
+        words.setPadding(Sheet.px(activity, 12), 0, 0, 0);
+        words.addView(Sheet.text(activity, action.optString("label"), 15, Sheet.TEXT, Sheet.BOLD));
         String under = ChatActions.FAILED.equals(state) ? "Not done. " + outcome.optString("why") : action.optString("title");
         if (!under.isEmpty()) {
-            TextView small = Sheet.text(activity, under, 12, Sheet.MUTED, Sheet.BODY);
+            TextView small = Sheet.text(activity, under, 12.5f, Sheet.MUTED, Sheet.BODY);
             small.setMaxLines(2);
             small.setEllipsize(TextUtils.TruncateAt.END);
             words.addView(small);
@@ -298,16 +350,16 @@ final class ChatViews {
 
         String note = action.optString("note_id");
         if (ChatActions.DONE.equals(state)) {
-            row.addView(button(activity, "UNDO", v -> undo(activity, m, action, outcome, host)));
+            row.addView(button(activity, "Undo", v -> undo(activity, m, action, outcome, host)));
         } else if (ChatActions.ASK.equals(state)) {
             if (Vault.get(activity).note(note) == null) {
-                row.addView(tag(activity, "DELETED"));
+                row.addView(tag(activity, "Deleted"));
             } else {
-                row.addView(button(activity, "DELETE", v ->
+                row.addView(button(activity, "Delete", v ->
                         NoteActivity.confirmDelete(activity, note, action.optString("title"), host::redraw)));
             }
         } else if (ChatActions.UNDONE.equals(state)) {
-            row.addView(tag(activity, "UNDONE"));
+            row.addView(tag(activity, "Undone"));
             row.setAlpha(0.6f);
         }
         return row;
@@ -350,17 +402,30 @@ final class ChatViews {
     }
 
     private static TextView tag(Activity activity, String value) {
-        TextView tag = mono(activity, value, Sheet.MUTED);
-        tag.setPadding(Sheet.px(activity, 10), Sheet.px(activity, 12), Sheet.px(activity, 8), Sheet.px(activity, 12));
+        TextView tag = Sheet.text(activity, value, 13, Sheet.MUTED, Sheet.BODY);
+        tag.setPadding(Sheet.px(activity, 8), Sheet.px(activity, 8), Sheet.px(activity, 8), Sheet.px(activity, 8));
         return tag;
     }
 
     private static TextView button(Activity activity, String value, View.OnClickListener click) {
-        TextView button = tag(activity, value);
-        button.setTextSize(11);
-        button.setTextColor(Sheet.SIGNAL);
+        TextView button = Sheet.text(activity, value, 15, Sheet.TEXT, Sheet.BOLD);
+        button.setPadding(Sheet.px(activity, 8), Sheet.px(activity, 8), Sheet.px(activity, 8), Sheet.px(activity, 8));
+        button.setBackground(Sheet.ripple(activity, Sheet.px(activity, 9)));
         button.setOnClickListener(click);
         return button;
+    }
+
+    /** The icon on a "did" card, by what the chat did. */
+    private static String actionIcon(String type) {
+        switch (type) {
+            case "remind": return "bell";
+            case "action_done": case "state": return "check";
+            case "action_add": return "square-check-big";
+            case "collection_add": case "collection_remove": return "folder-plus";
+            case "delete": return "trash-2";
+            case "remember": case "forget": return "brain";
+            default: return "sparkles";
+        }
     }
 
     static String time(Activity activity, long at) {

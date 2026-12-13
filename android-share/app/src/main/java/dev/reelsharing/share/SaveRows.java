@@ -3,7 +3,6 @@ package dev.reelsharing.share;
 import android.app.Activity;
 import android.text.TextUtils;
 import android.view.ViewGroup;
-import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -52,8 +51,9 @@ final class SaveRows {
         final String id = note.optString("id");
         LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(Sheet.px(activity, 10), Sheet.px(activity, 10), Sheet.px(activity, 12), Sheet.px(activity, 10));
-        row.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(activity, 14), 0, 0));
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setPadding(Sheet.px(activity, 9), Sheet.px(activity, 9), Sheet.px(activity, 12), Sheet.px(activity, 9));
+        row.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(activity, 13), 0, 0));
         row.setOnClickListener(v -> {
             // The list was drawn from the vault; a sync may have deleted the save since.
             if (Vault.get(activity).note(id) == null) {
@@ -72,41 +72,30 @@ final class SaveRows {
             return true;
         });
 
-        FrameLayout frame = new FrameLayout(activity);
-        frame.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 6), Sheet.px(activity, 1), Sheet.LINE));
-        frame.setPadding(Sheet.px(activity, 3), Sheet.px(activity, 3), Sheet.px(activity, 3), Sheet.px(activity, 3));
+        // As in the mockup's list: a 56 x 75 cover, the title, and how many to-dos are left.
         ImageView cover = new ImageView(activity);
         cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        cover.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 4), 0, 0));
+        cover.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 8), 0, 0));
         cover.setClipToOutline(true);
-        frame.addView(cover, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        row.addView(frame, new LinearLayout.LayoutParams(Sheet.px(activity, 62), Sheet.px(activity, 84)));
+        cover.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        row.addView(cover, new LinearLayout.LayoutParams(Sheet.px(activity, 56), Sheet.px(activity, 75)));
         Images.load(cover, Labels.cover(note), Sheet.px(activity, 120));
 
         LinearLayout words = new LinearLayout(activity);
         words.setOrientation(LinearLayout.VERTICAL);
-        words.setPadding(Sheet.px(activity, 14), Sheet.px(activity, 2), 0, 0);
-
-        String meta = Labels.platform(note.optString("platform", null));
-        String group = groupName(note, names);
-        if (!group.isEmpty()) meta += "  ·  " + group.toUpperCase(Locale.ROOT);
-        TextView metaView = Sheet.text(activity, meta, 10, Sheet.MUTED, Sheet.MONO);
-        metaView.setLetterSpacing(0.1f);
-        metaView.setSingleLine(true);
-        metaView.setEllipsize(TextUtils.TruncateAt.END);
-        words.addView(metaView);
-
-        TextView titleView = Sheet.text(activity, Labels.title(note), 16, Sheet.TEXT, Sheet.BOLD);
+        words.setPadding(Sheet.px(activity, 13), 0, 0, 0);
+        TextView titleView = Sheet.text(activity, Labels.title(note), 15, Sheet.TEXT, Sheet.BOLD);
         titleView.setMaxLines(2);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
-        titleView.setPadding(0, Sheet.px(activity, 4), 0, 0);
         words.addView(titleView);
-
-        TextView status = Sheet.text(activity, statusLine(note), 12, Sheet.MUTED, Sheet.MONO);
+        int left = Labels.openActions(note);
+        String sub = Labels.inProgress(note.optString("status")) ? statusLine(note).toString() : left + " to do";
+        String group = groupName(note, names);
+        if (!group.isEmpty()) sub += "  ·  " + group;
+        TextView status = Sheet.text(activity, sub, 12.5f, Sheet.MUTED, Sheet.BODY);
         status.setSingleLine(true);
         status.setEllipsize(TextUtils.TruncateAt.END);
-        status.setPadding(0, Sheet.px(activity, 6), 0, 0);
+        status.setPadding(0, Sheet.px(activity, 2), 0, 0);
         words.addView(status);
 
         row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));

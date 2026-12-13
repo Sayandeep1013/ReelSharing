@@ -66,13 +66,19 @@ public final class ProfileActivity extends Activity {
     // ── Every topic ────────────────────────────────────────────────────────
 
     private void all(JSONArray notes, List<Interests.Topic> topics) {
-        screen.add(tab ? lead(topics) : Sheet.text(this, "What you're into", 30, Sheet.TEXT, Sheet.HEAD), tab ? 12 : 18);
-        screen.add(Sheet.text(this, "A guess from what you save, open, finish and ask about. Worked out on this phone.",
+        screen.add(tab ? lead(topics) : Sheet.text(this, "What you're into", 30, Sheet.TEXT, Sheet.HEAD), tab ? 4 : 18);
+        // The tab is the mockup's: the sentence, the map, Wrapped, memory. The page from the menu explains more.
+        if (!tab) screen.add(Sheet.text(this, "A guess from what you save, open, finish and ask about. Worked out on this phone.",
                 15, Sheet.MUTED, Sheet.BODY), 10);
         if (!tab) screen.add(wrapped(Wrapped.counted(notes)), 22);
         if (topics.isEmpty()) {
             screen.add(Sheet.text(this, "Topics appear here once your saves have been read.", 15, Sheet.MUTED, Sheet.BODY), 24);
             if (tab) extras(notes);
+            return;
+        }
+        if (tab) {
+            screen.add(new TopicMap(this, topics, name -> topic(this, name)), 8);
+            extras(notes);
             return;
         }
         LinearLayout tabs = new LinearLayout(this);
@@ -81,8 +87,7 @@ public final class ProfileActivity extends Activity {
         screen.add(tabs, 26);
         if (!list) {
             screen.add(new TopicMap(this, topics, name -> topic(this, name)), 14);
-            screen.add(ChatViews.mono(this, "LINES JOIN TOPICS THAT SHARE SAVES. DRAG ONE, OR TAP IT TO OPEN IT.", Sheet.MUTED), 12);
-            if (tab) extras(notes);
+            screen.add(Sheet.text(this, "Lines join topics that share saves. Drag one, or tap it to open it.", 13, Sheet.MUTED, Sheet.BODY), 12);
             return;
         }
         LinearLayout rows = Sheet.column(this, 18);
@@ -109,18 +114,17 @@ public final class ProfileActivity extends Activity {
                 : top.size() == 2 ? "Then " + top.get(1).name + "." : top.isEmpty() ? "Save a few reels." : "";
         android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder(loud + (quiet.isEmpty() ? "" : " " + quiet));
         if (!quiet.isEmpty()) text.setSpan(new android.text.style.ForegroundColorSpan(Sheet.MUTED), loud.length() + 1, text.length(), 0);
-        return Sheet.text(this, text, 30, Sheet.TEXT, Sheet.HEAD);
+        return Sheet.text(this, text, 27, Sheet.TEXT, Sheet.HEAD_SEMI);
     }
 
     /** Below the map on the You tab: Wrapped and what the chat remembers. */
     private void extras(JSONArray notes) {
-        screen.add(Sheet.text(this, "Reel Wrapped", 18, Sheet.TEXT, Sheet.HEAD), 30);
-        screen.add(wrapped(Wrapped.counted(notes)), 12);
-        screen.add(Sheet.text(this, "What I know about you", 18, Sheet.TEXT, Sheet.HEAD), 30);
+        screen.add(Sheet.text(this, "Reel Wrapped", 25, Sheet.TEXT, Sheet.HEAD), 30);
+        screen.add(wrapped(Wrapped.counted(notes)), 10);
+        screen.add(Sheet.text(this, "What I know about you", 25, Sheet.TEXT, Sheet.HEAD), 30);
         LinearLayout row = Rows.link(this, "brain", "What the chat remembers", "Tell the chat, or add something yourself", null,
                 v -> startActivity(new Intent(this, MemoryActivity.class)));
-        row.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(this, 14), 0, 0));
-        screen.add(row, 12);
+        screen.add(row, 6);
     }
 
     private void show(boolean asList) {
@@ -158,21 +162,41 @@ public final class ProfileActivity extends Activity {
         return n + (n == 1 ? " SAVE" : " SAVES");
     }
 
+    /** The mockup's Wrapped card: ten little frames filling in orange, and how many saves are left. */
     private View wrapped(int saves) {
-        LinearLayout card = Sheet.column(this, 4);
+        LinearLayout card = new LinearLayout(this);
+        card.setGravity(Gravity.CENTER_VERTICAL);
         int pad = Sheet.px(this, 16);
         card.setPadding(pad, pad, pad, pad);
+        card.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(this, 16), 0, 0));
+        card.setForeground(Sheet.ripple(this, Sheet.px(this, 16)));
         boolean ready = saves >= Wrapped.MIN_SAVES;
-        card.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(this, 14), Sheet.px(this, 1), ready ? Sheet.SIGNAL : Sheet.LINE));
-        card.addView(Sheet.text(this, "Reel Wrapped", 22, Sheet.TEXT, Sheet.HEAD));
-        if (ready) {
-            card.addView(Sheet.text(this, "Your saves as a story  →", 14, Sheet.MUTED, Sheet.BODY));
-            card.setOnClickListener(v -> startActivity(new Intent(this, WrappedActivity.class)));
-            return card;
+        android.widget.GridLayout reel = new android.widget.GridLayout(this);
+        reel.setColumnCount(5);
+        for (int i = 0; i < Wrapped.MIN_SAVES; i++) {
+            View frame = new View(this);
+            frame.setBackground(Sheet.shape(i < saves ? Sheet.SIGNAL : Sheet.LINE, Sheet.px(this, 3), 0, 0));
+            android.widget.GridLayout.LayoutParams p = new android.widget.GridLayout.LayoutParams();
+            p.width = Sheet.px(this, 13);
+            p.height = Sheet.px(this, 18);
+            p.setMargins(0, 0, i % 5 == 4 ? 0 : Sheet.px(this, 4), i < 5 ? Sheet.px(this, 4) : 0);
+            reel.addView(frame, p);
         }
+        card.addView(reel);
+        LinearLayout words = new LinearLayout(this);
+        words.setOrientation(LinearLayout.VERTICAL);
+        words.setPadding(Sheet.px(this, 16), 0, 0, 0);
         int left = Wrapped.MIN_SAVES - saves;
-        card.addView(Sheet.text(this, left + (left == 1 ? " more save" : " more saves") + " and it's ready.", 14, Sheet.MUTED, Sheet.BODY));
-        card.addView(Bars.of(this, saves / (float) Wrapped.MIN_SAVES, false), Sheet.wide(this, 10));
+        words.addView(Sheet.text(this, ready ? "Your story is ready" : left + (left == 1 ? " more save" : " more saves"), 24, Sheet.TEXT, Sheet.HEAD));
+        TextView under = Sheet.text(this, ready ? "Your saves as a story." : "Then your story is ready.", 14, Sheet.MUTED, Sheet.BODY);
+        under.setPadding(0, Sheet.px(this, 4), 0, 0);
+        words.addView(under);
+        card.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        card.setContentDescription("Reel Wrapped. " + (ready ? "Your story is ready" : left + " more saves, then your story is ready"));
+        card.setOnClickListener(v -> {
+            if (ready) startActivity(new Intent(this, WrappedActivity.class));
+            else android.widget.Toast.makeText(this, "Save " + left + " more to open it", android.widget.Toast.LENGTH_SHORT).show();
+        });
         return card;
     }
 

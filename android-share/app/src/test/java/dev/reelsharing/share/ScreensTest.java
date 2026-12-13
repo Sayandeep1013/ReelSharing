@@ -75,6 +75,29 @@ public final class ScreensTest {
             row.put("json", note.toString());
             VaultDb.get(context).getWritableDatabase().insertWithOnConflict("notes", null, row, SQLiteDatabase.CONFLICT_REPLACE);
         }
+        // Two collections, so Home draws its fans; two chats, so Ask has something to carry on.
+        Vault vault = Vault.get(context);
+        String web = vault.createCollection("Web design"), food = vault.createCollection("Cooking");
+        for (int i = 0; i < 3; i++) vault.addToCollection("00000000-0000-4000-8000-0000000000" + (10 + i), web);
+        vault.addToCollection("00000000-0000-4000-8000-0000000000" + 14, food);
+        String a = "00000000-0000-4000-8000-00000000c0a1", b = "00000000-0000-4000-8000-00000000c0b2";
+        new ChatStore(context).apply(new JSONObject()
+                .put("chats", new JSONArray())
+                .put("messages", new JSONArray()
+                        .put(message("00000000-0000-4000-8000-00000000d001", a, "user", null, "Which reel had the scroll effect?", now - 3 * HOUR))
+                        .put(message("00000000-0000-4000-8000-00000000d002", a, "assistant", "00000000-0000-4000-8000-00000000d001",
+                                "Scroll effects without a library. You saved it a day ago.", now - 3 * HOUR + 5000))
+                        .put(message("00000000-0000-4000-8000-00000000d003", b, "user", null, "Give me three things to try tonight", now - 30 * HOUR))
+                        .put(message("00000000-0000-4000-8000-00000000d004", b, "assistant", "00000000-0000-4000-8000-00000000d003",
+                                "Crispy paneer, the one-pan noodles, and the neon movement tricks.", now - 30 * HOUR + 5000)))
+                .put("cursor", "1:" + a).put("more", false));
+    }
+
+    private static JSONObject message(String id, String chatId, String role, String replyTo, String text, long at) throws Exception {
+        return new JSONObject().put("id", id).put("chat_id", chatId).put("role", role)
+                .put("reply_to", replyTo == null ? JSONObject.NULL : replyTo).put("text", text)
+                .put("data", new JSONObject().put("saves", new JSONArray().put(new JSONObject().put("id", "00000000-0000-4000-8000-0000000000" + 11))))
+                .put("created_at", Times.iso(at));
     }
 
     @Test public void whatYoureInto() throws Exception {
@@ -125,6 +148,19 @@ public final class ScreensTest {
         org.robolectric.shadows.ShadowDialog.getLatestDialog().dismiss();
         main.show(Nav.HOME);
         settle();
+        assertNotNull("Home shows the collections as fans", described(main.getWindow().getDecorView(), "Web design, 3 saves"));
+        assertNotNull("and the dashed Organise fan", described(main.getWindow().getDecorView(), "Organise, In your own words"));
+        Field screenField = MainActivity.class.getDeclaredField("screen");
+        screenField.setAccessible(true);
+        Screen screen = (Screen) screenField.get(main);
+        screen.scroll.scrollTo(0, screen.column.getHeight());
+        settle();
+        draw(main, "home-low");
+        screen.scroll.scrollTo(0, 0);
+        ReminderViews.pick(main, vault.notes().getJSONObject(1).optString("id"), () -> { });
+        settle();
+        drawView(org.robolectric.shadows.ShadowDialog.getLatestDialog().getWindow().getDecorView(), "remind");
+        org.robolectric.shadows.ShadowDialog.getLatestDialog().dismiss();
         assertNotNull("the pile is on Home, unopened saves first", described(main.getWindow().getDecorView(), "A type scale that always works. Never opened"));
         assertNull("saves already done stay out of the pile", described(main.getWindow().getDecorView(), "Grid reveal in pure CSS. "));
         MenuSheet.show(main);
@@ -132,6 +168,10 @@ public final class ScreensTest {
         android.app.Dialog menu = org.robolectric.shadows.ShadowDialog.getLatestDialog();
         assertTrue(menu.isShowing());
         drawView(menu.getWindow().getDecorView(), "menu");
+    }
+
+    @Test public void earlierChats() throws Exception {
+        draw(open(ChatsActivity.class), "chats");
     }
 
     @Test public void youTab() throws Exception {

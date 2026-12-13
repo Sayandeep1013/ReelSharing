@@ -22,6 +22,9 @@ final class TopicMap extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint words = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final String[] names;
+    private final android.graphics.Bitmap[] covers;   // the newest save's cover, shown inside each circle
+    private final android.graphics.Path clip = new android.graphics.Path();
+    private final android.graphics.Matrix fit = new android.graphics.Matrix();
     private final float[] circle;     // what is drawn
     private final float[] room;       // what it needs, with its name underneath
     private float[][] at;
@@ -46,13 +49,23 @@ final class TopicMap extends View {
         words.setTextAlign(Paint.Align.CENTER);
         int n = topics.size();
         names = new String[n];
+        covers = new android.graphics.Bitmap[n];
         circle = new float[n];
         room = new float[n];
         double top = n == 0 ? 1 : Math.max(0.0001, topics.get(0).points);
         for (int i = 0; i < n; i++) {
             names[i] = CollectionViews.shorten(topics.get(i).name, 16);
             circle[i] = dp(9) + dp(25) * (float) Math.sqrt(topics.get(i).points / top);
-            room[i] = Math.max(circle[i] + dp(20), words.measureText(names[i]) / 2 + dp(3));
+            room[i] = Math.max(circle[i] + dp(22), words.measureText(names[i]) / 2 + dp(3));
+        }
+        for (int i = 0; i < n; i++) {
+            final int k = i;
+            for (org.json.JSONObject note : topics.get(i).saves) {
+                String url = Labels.cover(note);
+                if (url == null) continue;
+                Images.bitmap(context, url, Math.round(circle[i] * 2), b -> { covers[k] = b; invalidate(); });
+                break;
+            }
         }
         setContentDescription("Map of your topics. The list shows the same ones.");
     }
@@ -80,26 +93,40 @@ final class TopicMap extends View {
     @Override protected void onDraw(Canvas canvas) {
         if (at == null) return;
         paint.setStyle(Paint.Style.STROKE);
-        paint.setColor(Sheet.LINE);
+        paint.setColor(0xFF5A564C);
         for (Interests.Link link : links) {
-            paint.setStrokeWidth(dp(Math.min(4, link.shared)));
+            paint.setStrokeWidth(dp(1.5f));
             canvas.drawLine(at[link.from][0], at[link.from][1], at[link.to][0], at[link.to][1], paint);
         }
         for (int i = 0; i < circle.length; i++) {
             float x = at[i][0];
             float y = at[i][1];
             boolean loud = i == 0 && topics.get(i).score == 100;   // orange stays rare: only the strongest
+            float r = circle[i];
+            // As in the mockup: a cover from the topic inside the circle, a dark edge, the top topic ringed in orange.
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(loud ? Sheet.SIGNAL : i == down ? Sheet.LINE : Sheet.RAISED);
-            canvas.drawCircle(x, y, circle[i], paint);
-            if (!loud) {
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(dp(1));
-                paint.setColor(topics.get(i).score >= 0 ? Sheet.MUTED : Sheet.LINE);
-                canvas.drawCircle(x, y, circle[i], paint);
+            paint.setColor(i == down ? Sheet.LINE : Sheet.RAISED);
+            canvas.drawCircle(x, y, r, paint);
+            android.graphics.Bitmap cover = covers[i];
+            if (cover != null) {
+                canvas.save();
+                clip.reset();
+                clip.addCircle(x, y, r, android.graphics.Path.Direction.CW);
+                canvas.clipPath(clip);
+                float scale = Math.max(2 * r / cover.getWidth(), 2 * r / cover.getHeight());
+                fit.reset();
+                fit.postScale(scale, scale);
+                fit.postTranslate(x - cover.getWidth() * scale / 2, y - cover.getHeight() * scale / 2);
+                canvas.drawBitmap(cover, fit, paint);
+                if (i == down) canvas.drawColor(0x33000000);
+                canvas.restore();
             }
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(loud ? 4 : 2));
+            paint.setColor(loud ? Sheet.SIGNAL : Sheet.BG);
+            canvas.drawCircle(x, y, r, paint);
             words.setColor(topics.get(i).score >= 0 ? Sheet.TEXT : Sheet.MUTED);
-            canvas.drawText(names[i], x, y + circle[i] + dp(14), words);
+            canvas.drawText(names[i], x, y + r + dp(17), words);
         }
     }
 

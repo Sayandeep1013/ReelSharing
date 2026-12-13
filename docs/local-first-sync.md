@@ -195,6 +195,9 @@ goes into the outbox: the server doesn't know the id.
   server row with the same key, it replaces the phone's row.
 - Delete and Retry on a phone row are done on the phone (cancel or requeue the job). A row
   deleted while its request was already out gets its server save deleted when the answer comes.
+- `LinkPreview` runs in `SaveJob` next to the request: YouTube/TikTok oEmbed, else Jina Reader
+  (keyless, from the phone). Its caption, author and picture go into the notification and, as
+  `meta preview:<video key>`, fill the row's title and cover while the server has none.
 - `SaveNotices` keeps one notification per share (id = `SaveJob.idFor(url)`), moved on after
   every sync from the server's `status`/`status_message` to "Ready" with the cover. Steps use the
   silent `saving` channel; "Ready" uses `ready` when that switch is on. `SyncJob` follows every

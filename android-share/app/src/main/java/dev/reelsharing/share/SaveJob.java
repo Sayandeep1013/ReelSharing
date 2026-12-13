@@ -35,6 +35,7 @@ public final class SaveJob extends JobService {
     private static final int WAITING = 0, SENT = 1, STOPPED = 2;
     // jobId -> the state of its current run. One service instance runs every job.
     private final ConcurrentHashMap<Integer, AtomicInteger> runs = new ConcurrentHashMap<>();
+    private static final java.util.concurrent.ExecutorService PREVIEW = java.util.concurrent.Executors.newFixedThreadPool(2);
 
     enum Queued { STARTED, ALREADY_SAVING, FAILED }
 
@@ -95,6 +96,22 @@ public final class SaveJob extends JobService {
         final int id = params.getJobId();
         final AtomicInteger run = new AtomicInteger(WAITING);
         runs.put(id, run);
+        // The caption and picture, straight from the phone in a few seconds, while the server
+        // (maybe asleep) takes its time. Best effort: the save doesn't depend on it.
+        final java.util.concurrent.CountDownLatch previewed = new java.util.concurrent.CountDownLatch(1);
+        PREVIEW.execute(() -> {
+            try {
+                LinkPreview.Preview preview = LinkPreview.fetch(url);
+                if (preview != null) {
+                    Vault.get(app).previewShared(url, preview);
+                    SaveNotices.preview(app, url, preview);
+                }
+            } catch (RuntimeException e) {
+                Log.w(TAG, "No preview for the shared link", e);
+            } finally {
+                previewed.countDown();
+            }
+        });
         ReelClient.IO.execute(() -> {
             // Stopped while waiting for the IO thread: the rescheduled run sends it instead.
             if (!run.compareAndSet(WAITING, SENT)) return;
@@ -112,10 +129,10 @@ public final class SaveJob extends JobService {
                             keys(app));
                 } else if ("free".equals(mode)) {
                     int left = ai.optInt("free_left");
-                    SaveNotices.track(app, url, noteId, "Summarising it now. " + left
-                            + (left == 1 ? " free reel" : " free reels") + " left before you need your own AI key.");
+                    SaveNotices.track(app, url, noteId, "In your vault · summarising it now (" + left
+                            + (left == 1 ? " free reel" : " free reels") + " left)");
                 } else {
-                    SaveNotices.track(app, url, noteId, "Summarising it now. Pull down any time to see how far it got.");
+                    SaveNotices.track(app, url, noteId, "In your vault · summarising it now");
                 }
             } catch (ReelClient.SignInRequired e) {
                 Vault.get(app).dropShared(url);
@@ -130,6 +147,12 @@ public final class SaveJob extends JobService {
                         "Check your vault. If it isn't there, share it to ReelSharing again.", vault(app));
             } finally {
                 runs.remove(id, run);
+                // A warm server answers in a second: give the preview a moment before the job ends.
+                try {
+                    previewed.await(15, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
                 jobFinished(params, false);
             }
         });

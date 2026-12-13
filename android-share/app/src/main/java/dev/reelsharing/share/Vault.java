@@ -137,7 +137,7 @@ final class Vault {
     // becomes that save; if the answer got lost, the server's row replaces it on the next sync.
 
     static final String LOCAL = "local-";
-    private static final String ALIAS = "alias:", DROPPED = "dropped:";
+    private static final String ALIAS = "alias:", DROPPED = "dropped:", PREVIEW = "preview:";
 
     static boolean isLocal(String noteId) {
         return noteId != null && noteId.startsWith(LOCAL);
@@ -177,11 +177,56 @@ final class Vault {
                     .put("created_at", Times.iso(System.currentTimeMillis()))
                     .put("user_state", "new");
             putMeta(DROPPED + localId(url), null);
-            store(helper.getWritableDatabase(), note);
+            store(helper.getWritableDatabase(), withPreview(note, preview(url)));
         } catch (JSONException ignored) {
             // Only plain strings go in.
         }
         VERSION.incrementAndGet();
+    }
+
+    /**
+     * The caption and picture fetched on the phone (LinkPreview): kept until the server has its
+     * own, so the row reads as the reel at once, also after the server's placeholder arrives.
+     */
+    void previewShared(String url, LinkPreview.Preview p) {
+        String key = ShareLinks.key(url);
+        if (key == null || p == null) return;
+        putMeta(PREVIEW + key, p.toJson().toString());
+        JSONObject row = note(localId(url));
+        if (row != null && Labels.inProgress(row.optString("status"))) {
+            store(helper.getWritableDatabase(), withPreview(row, p));
+        }
+        VERSION.incrementAndGet();
+    }
+
+    /** The phone's preview of this link, or null. */
+    LinkPreview.Preview preview(String url) {
+        String key = ShareLinks.key(url);
+        String json = key == null ? null : meta(PREVIEW + key);
+        if (json == null) return null;
+        try {
+            return LinkPreview.Preview.fromJson(new JSONObject(json));
+        } catch (JSONException e) {
+            return null;
+        }
+    }
+
+    /** Fill a save that's still being worked on with the preview, where the server has nothing yet. */
+    static JSONObject withPreview(JSONObject note, LinkPreview.Preview p) {
+        if (p == null || note == null || !Labels.inProgress(note.optString("status"))) return note;
+        try {
+            String title = note.optString("title", "").trim();
+            if ((title.isEmpty() || "null".equals(title) || title.startsWith("Processing")) && !p.title.isEmpty()) {
+                note.put("title", p.title);
+            }
+            if (!note.optString("thumbnail_url", "").startsWith("https://") && !p.image.isEmpty()) {
+                note.put("thumbnail_url", p.image);
+            }
+            note.put("preview", p.toJson());
+        } catch (JSONException ignored) {
+            // Plain strings only.
+        }
+        return note;
     }
 
     /** The server took the link as {@code noteId}: the phone's row becomes that save. */
@@ -938,6 +983,13 @@ final class Vault {
             if (note == null) {
                 db.delete("notes", "id = ?", new String[]{id});
                 return;
+            }
+        }
+        String original = note.optString("original_url", null);
+        if (original != null && original.startsWith("http")) {
+            if (Labels.inProgress(note.optString("status"))) note = withPreview(note, preview(original));
+            else if ("done".equals(note.optString("status")) && ShareLinks.key(original) != null) {
+                putMeta(db, PREVIEW + ShareLinks.key(original), null);   // the server's own title and cover now
             }
         }
         store(db, note);

@@ -35,6 +35,13 @@ class PageReaderTests(unittest.TestCase):
         data = {**INSTAGRAM, "metadata": {"og:image": "https://cdn.example/og.jpg"}}
         self.assertEqual(parse_reader_payload(data, "u", "instagram")["thumbnail"], "https://cdn.example/og.jpg")
 
+    def test_covers_put_the_pages_own_picture_before_the_square_og_image(self):
+        from services.page_reader import cover_candidates
+        data = {"metadata": {"og:image": "https://cdn/og_s640x640.jpg"}, "content": (
+            "![profile picture](https://cdn/me.jpg) ![x](https://cdn/me_s150x150.jpg) "
+            "![Video by someone](https://cdn/frame.jpg) ![again](https://cdn/frame.jpg)")}
+        self.assertEqual(cover_candidates(data), ["https://cdn/frame.jpg", "https://cdn/og_s640x640.jpg"])
+
     def test_title_alone_is_not_enough(self):
         data = {"title": "A very long YouTube title that says nothing about the actual content", "description": "",
                 "content": "Recommended videos, sign in, subscribe " * 20}

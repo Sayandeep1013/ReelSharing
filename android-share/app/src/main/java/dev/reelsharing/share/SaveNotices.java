@@ -21,12 +21,13 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * One notification per shared link, moved on quietly in the shade: "Got it" the moment you
- * share, then each step the server is on, then "Ready" with the save's cover. So you can pull
- * the shade down after a long reel and see that it arrived, without opening the app.
+ * One notification per shared link, moved on quietly in the shade. Within seconds of the share
+ * it shows the reel itself (caption, author, picture: {@link LinkPreview}), so a glance at the
+ * shade says "got this one". The server's steps follow underneath as a status line and bar,
+ * ending in "Ready" with the save's own title and cover.
  *
- * <p>The steps are silent (their own low channel, no sound, no pop-up over the app you're
- * watching). Only "Ready" can make a sound, under the "Saves ready" switch in Settings.
+ * <p>Steps are silent (their own low channel: no sound, no pop-up over the app you're watching).
+ * Only "Ready" can make a sound, under the "Saves ready" switch in Settings.
  */
 final class SaveNotices {
     private static final String CHANNEL = "saving", CHANNEL_READY = "ready";
@@ -39,14 +40,36 @@ final class SaveNotices {
 
     private SaveNotices() {}
 
-    /** Right at the share, before the server has heard of it. */
+    /** One notification, as the shade shows it. */
+    private static final class Card {
+        String title, status, caption = "", author = "", cover = "";
+        int step = SPINNING;
+        Intent tap;
+        String channel = CHANNEL;
+        boolean ring;
+    }
+
+    /** Right at the share, before anything is known. */
     static void gotIt(Context context, String url) {
-        post(context, url, "Got it · " + ShareLinks.describe(url), "Sending it to your vault…", SPINNING, null,
-                NoteActivity.intent(context, Vault.localId(url)), CHANNEL, false);
+        Card c = new Card();
+        c.title = "Got it · " + ShareLinks.describe(url);
+        c.status = "Saving to your vault…";
+        c.tap = NoteActivity.intent(context, Vault.localId(url));
+        show(context, url, c, null);
+    }
+
+    /** The phone found the caption and picture: the notification shows the reel itself. */
+    static synchronized void preview(Context context, String url, LinkPreview.Preview p) {
+        String noteId = idFor(tracked(context), url);
+        Card c = new Card();
+        c.title = "Got it · " + ShareLinks.describe(url);
+        c.status = noteId == null ? "Saving to your vault…" : "In your vault · summarising it now";
+        c.tap = NoteActivity.intent(context, noteId == null ? Vault.localId(url) : noteId);
+        show(context, url, c, p);
     }
 
     /** The server took it as {@code noteId}: follow it from here. */
-    static synchronized void track(Context context, String url, String noteId, String text) {
+    static synchronized void track(Context context, String url, String noteId, String status) {
         JSONObject tracked = tracked(context);
         try {
             tracked.put(noteId, url);
@@ -54,8 +77,11 @@ final class SaveNotices {
             // Plain strings only.
         }
         save(context, tracked);
-        post(context, url, "Saved · " + ShareLinks.describe(url), text, SPINNING, null,
-                NoteActivity.intent(context, noteId), CHANNEL, false);
+        Card c = new Card();
+        c.title = "Got it · " + ShareLinks.describe(url);
+        c.status = status;
+        c.tap = NoteActivity.intent(context, noteId);
+        show(context, url, c, Vault.get(context).preview(url));
     }
 
     /** SaveJob says something else about this save (needs a key): stop following it. */
@@ -91,33 +117,59 @@ final class SaveNotices {
                 continue;
             }
             String status = note.optString("status");
-            Bitmap cover = Images.now(context, Labels.cover(note), COVER_PX);
-            Intent tap = NoteActivity.intent(context, id);
+            Card c = new Card();
+            c.tap = NoteActivity.intent(context, id);
+            c.title = hasTitle(note) ? Labels.title(note) : "Got it · " + ShareLinks.describe(url);
+            String cover = Labels.cover(note);
+            c.cover = cover == null ? "" : cover;
             if (Labels.inProgress(status)) {
-                String title = hasTitle(note) ? Labels.title(note) : "Saving · " + ShareLinks.describe(url);
-                String text = note.optString("status_message", "");
-                if (text.isEmpty() || "null".equals(text)) text = "Working on it…";
-                post(context, url, title, text, step(status), cover, tap, CHANNEL, false);
-                continue;
-            }
-            finished.add(id);
-            if ("done".equals(status)) {
-                int open = Labels.openActions(note);
-                String text = open > 0 ? "Summary and " + open + (open == 1 ? " to-do" : " to-dos") + " waiting"
-                        : "The summary is waiting";
-                boolean ring = Look.notifyReady(context) && !MainActivity.visible;
-                post(context, url, "Ready: " + Labels.title(note), text, NO_BAR, cover, tap,
-                        ring ? CHANNEL_READY : CHANNEL, ring);
+                String message = note.optString("status_message", "");
+                c.status = message.isEmpty() || "null".equals(message) ? "Working on it…" : message;
+                c.step = step(status);
             } else {
-                String why = note.optString("error_message", "");
-                post(context, url, Labels.title(note),
-                        why.isEmpty() || "null".equals(why) ? "Open it to try again." : why,
-                        NO_BAR, cover, tap, CHANNEL, false);
+                finished.add(id);
+                c.step = NO_BAR;
+                if ("done".equals(status)) {
+                    int open = Labels.openActions(note);
+                    c.title = "Ready: " + Labels.title(note);
+                    c.status = open > 0 ? "Summary and " + open + (open == 1 ? " to-do" : " to-dos") + " waiting"
+                            : "The summary is waiting";
+                    c.caption = note.optString("summary", "");
+                    c.ring = Look.notifyReady(context) && !MainActivity.visible;
+                    c.channel = c.ring ? CHANNEL_READY : CHANNEL;
+                } else {
+                    String why = note.optString("error_message", "");
+                    c.title = Labels.title(note);
+                    c.status = why.isEmpty() || "null".equals(why) ? "Open it to try again." : why;
+                }
             }
+            LinkPreview.Preview p = "done".equals(status) ? null : Vault.get(context).preview(url);
+            show(context, url, c, p);
         }
         for (String id : finished) tracked.remove(id);
         save(context, tracked);
         return handled;
+    }
+
+    /** Fill what the server doesn't know yet from the phone's preview, then post. */
+    private static void show(Context context, String url, Card c, LinkPreview.Preview p) {
+        if (p != null) {
+            if (c.title.startsWith("Got it · ") && !p.title.isEmpty()) c.title = p.title;
+            if (c.caption.isEmpty()) c.caption = p.caption;
+            if (c.author.isEmpty()) c.author = p.author;
+            if (c.cover.isEmpty()) c.cover = p.image;
+        }
+        Bitmap picture = c.cover.isEmpty() ? null : Images.now(context, c.cover, COVER_PX);
+        post(context, url, c, picture);
+    }
+
+    private static String idFor(JSONObject tracked, String url) {
+        Iterator<String> ids = tracked.keys();
+        while (ids.hasNext()) {
+            String id = ids.next();
+            if (url.equals(tracked.optString(id))) return id;
+        }
+        return null;
     }
 
     private static boolean hasTitle(JSONObject note) {
@@ -154,8 +206,7 @@ final class SaveNotices {
     }
 
     @SuppressWarnings("deprecation")
-    private static void post(Context context, String url, String title, String text, int step, Bitmap cover,
-                             Intent tap, String channel, boolean ring) {
+    private static void post(Context context, String url, Card c, Bitmap picture) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (manager == null) return;
         Notification.Builder builder;
@@ -166,28 +217,30 @@ final class SaveNotices {
             manager.createNotificationChannel(saving);
             manager.createNotificationChannel(new NotificationChannel(CHANNEL_READY, "Saves ready",
                     NotificationManager.IMPORTANCE_DEFAULT));
-            builder = new Notification.Builder(context, channel);
+            builder = new Notification.Builder(context, c.channel);
         } else {
             builder = new Notification.Builder(context)
-                    .setPriority(ring ? Notification.PRIORITY_DEFAULT : Notification.PRIORITY_LOW);
+                    .setPriority(c.ring ? Notification.PRIORITY_DEFAULT : Notification.PRIORITY_LOW);
         }
         // Same request code as the notification: each save's tap opens that save.
         PendingIntent open = PendingIntent.getActivity(context, SaveJob.idFor(url),
-                tap.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                c.tap.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        String expanded = c.caption.isEmpty() ? c.status : c.status + "\n\n" + c.caption;
         builder.setSmallIcon(R.drawable.ic_stat_saved)
                 .setColor(Sheet.SIGNAL)
-                .setContentTitle(title)
-                .setContentText(text)
-                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setContentTitle(c.title)
+                .setContentText(c.status)
+                .setStyle(new Notification.BigTextStyle().bigText(expanded))
                 .setContentIntent(open)
                 .setAutoCancel(true)
-                .setOnlyAlertOnce(!ring)
+                .setOnlyAlertOnce(!c.ring)
                 .setShowWhen(true);
-        if (step == SPINNING) builder.setProgress(0, 0, true);
-        else if (step >= 0) builder.setProgress(STEPS.length, step, false);
-        if (step != NO_BAR) builder.setCategory(Notification.CATEGORY_PROGRESS);
-        if (cover != null) builder.setLargeIcon(cover);
+        if (!c.author.isEmpty()) builder.setSubText(c.author);
+        if (c.step == SPINNING) builder.setProgress(0, 0, true);
+        else if (c.step >= 0) builder.setProgress(STEPS.length, c.step, false);
+        if (c.step != NO_BAR) builder.setCategory(Notification.CATEGORY_PROGRESS);
+        if (picture != null) builder.setLargeIcon(picture);
         try {
             manager.notify(SaveJob.idFor(url), builder.build());
         } catch (SecurityException ignored) {

@@ -33,6 +33,9 @@ final class Images {
                     return value.getByteCount() / 1024;
                 }
             };
+    // Each picture's own width, from its file. A bitmap in CACHE may have been decoded small
+    // for a little thumbnail: a bigger view must not reuse it (that made covers look soft).
+    private static final java.util.Map<String, Integer> NATURAL = new java.util.concurrent.ConcurrentHashMap<>();
     private static final ExecutorService POOL = Executors.newFixedThreadPool(3);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -45,8 +48,8 @@ final class Images {
         if (url == null || !url.startsWith("https://")) return;
         Bitmap hit = CACHE.get(url);
         if (hit != null) {
-            view.setImageBitmap(hit);
-            return;
+            view.setImageBitmap(hit);   // at once, even if small: the sharp copy replaces it below
+            if (sharpEnough(url, hit, targetPx)) return;
         }
         final File disk = diskFile(view.getContext(), url);
         POOL.execute(() -> {
@@ -55,8 +58,8 @@ final class Images {
                 data = fetch(url);
                 if (data != null) write(disk, data);
             }
-            Bitmap bitmap = data == null ? null : decode(data, targetPx);
-            if (bitmap != null) CACHE.put(url, bitmap);
+            Bitmap bitmap = data == null ? null : decode(url, data, targetPx);
+            if (bitmap != null) remember(url, bitmap);
             MAIN.post(() -> {
                 if (bitmap != null && url.equals(view.getTag())) view.setImageBitmap(bitmap);
             });
@@ -72,7 +75,7 @@ final class Images {
     static void bitmap(Context context, String url, int targetPx, Got done) {
         if (url == null || !url.startsWith("https://")) return;
         Bitmap hit = CACHE.get(url);
-        if (hit != null) {
+        if (hit != null && sharpEnough(url, hit, targetPx)) {
             done.got(hit);
             return;
         }
@@ -83,9 +86,9 @@ final class Images {
                 data = fetch(url);
                 if (data != null) write(disk, data);
             }
-            Bitmap bitmap = data == null ? null : decode(data, targetPx);
+            Bitmap bitmap = data == null ? null : decode(url, data, targetPx);
             if (bitmap == null) return;
-            CACHE.put(url, bitmap);
+            remember(url, bitmap);
             MAIN.post(() -> done.got(bitmap));
         });
     }
@@ -105,7 +108,23 @@ final class Images {
             data = fetch(url);
             if (data != null) write(disk, data);
         }
-        return data == null ? null : decode(data, targetPx);
+        return data == null ? null : decode(url, data, targetPx);
+    }
+
+    /**
+     * A cached bitmap is good enough for a view {@code targetPx} wide when it is at least that
+     * wide, or already the whole picture. (A decode for width T keeps at least T pixels.)
+     */
+    static boolean sharpEnough(String url, Bitmap bitmap, int targetPx) {
+        Integer natural = NATURAL.get(url);
+        int needed = natural == null ? targetPx : Math.min(targetPx, natural);
+        return bitmap.getWidth() >= needed;
+    }
+
+    /** Keep the biggest decode of each picture: a small one never replaces a sharp one. */
+    private static void remember(String url, Bitmap bitmap) {
+        Bitmap old = CACHE.get(url);
+        if (old == null || old.getWidth() < bitmap.getWidth()) CACHE.put(url, bitmap);
     }
 
     /** Bytes the stored covers take on the phone. */
@@ -119,6 +138,7 @@ final class Images {
     /** Sign-out or another account: forget every cover. */
     static void clear(Context context) {
         CACHE.evictAll();
+        NATURAL.clear();
         File[] files = new File(context.getApplicationContext().getCacheDir(), "covers").listFiles();
         if (files != null) for (File f : files) f.delete();
     }
@@ -177,11 +197,12 @@ final class Images {
         }
     }
 
-    private static Bitmap decode(byte[] data, int targetPx) {
+    private static Bitmap decode(String url, byte[] data, int targetPx) {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
         if (bounds.outWidth <= 0) return null;
+        NATURAL.put(url, bounds.outWidth);
         BitmapFactory.Options options = new BitmapFactory.Options();
         int sample = 1;
         while (bounds.outWidth / (sample * 2) >= Math.max(targetPx, 1)) sample *= 2;

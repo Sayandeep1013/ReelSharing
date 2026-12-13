@@ -96,18 +96,22 @@ async def upgrade(row: dict) -> bool:
     work_dir = tempfile.mkdtemp(prefix="reelsharing_cover_")
     try:
         tried = first_links(row)
-        stored = await cover.store(note_id, tried, work_dir, _upload_jpeg, MIN_WIDTH)
+        square_ok = not cover.is_vertical_video(url, row.get("platform"))
+        stored = await cover.store(note_id, tried, work_dir, _upload_jpeg, MIN_WIDTH, reject_square=not square_ok)
         if not stored and row.get("platform") != "youtube":
             fresh = []
             listed = await downloader.fetch_thumbnail(url)
             if listed:
                 fresh.append(listed)
-            stored = await cover.store(note_id, [u for u in fresh if u not in tried], work_dir, _upload_jpeg, MIN_WIDTH)
+            stored = await cover.store(note_id, [u for u in fresh if u not in tried], work_dir, _upload_jpeg,
+                                       MIN_WIDTH, reject_square=not square_ok)
             if not stored:
                 page = await page_reader.read_page(url, row.get("platform") or downloader.get_platform_from_url(url))
-                page_cover = (page or {}).get("thumbnail")
-                if page_cover and page_cover not in tried and page_cover not in fresh:
-                    stored = await cover.store(note_id, [page_cover], work_dir, _upload_jpeg, MIN_WIDTH)
+                covers = (page or {}).get("covers") or [c for c in [(page or {}).get("thumbnail")] if c]
+                covers = [c for c in covers if c not in tried and c not in fresh]
+                if covers:
+                    stored = await cover.store(note_id, covers, work_dir, _upload_jpeg, MIN_WIDTH,
+                                               reject_square=not square_ok)
         if stored:
             update = {"thumbnail_url": stored, "metadata": {**meta, "source_thumbnail": meta.get("thumbnail") or ""}}
         else:

@@ -39,5 +39,7 @@ jobs:
         run: psql -v ON_ERROR_STOP=1 -q -f supabase/tests/ai_chat.sql
       - name: Chats reach every device from a cursor
         run: psql -v ON_ERROR_STOP=1 -q -f supabase/tests/chat_sync.sql
+      - name: Keys saved before model picking keep their models
+        run: psql -v ON_ERROR_STOP=1 -q -f supabase/tests/model_picks.sql
       - name: Questions asked at the same moment can't pass a spend limit
         run: bash supabase/tests/spend_race.sh

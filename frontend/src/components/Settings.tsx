@@ -61,7 +61,7 @@ export default function Settings() {
       <h2>AI</h2>
       <Link href="/settings/ai-keys" className="line">
         <KeyRound className="size-5" aria-hidden="true" />
-        <div className="w">AI keys<span>Add your own keys, or see how many free reels are left</span></div>
+        <div className="w">AI keys<span>Add your own keys and pick their models, or see how many free reels are left</span></div>
         <ChevronRight className="size-5 text-dim" aria-hidden="true" />
       </Link>
 

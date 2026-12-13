@@ -32,8 +32,8 @@ jobs:
         run: |
           deno check --config supabase/functions/chat/deno.json supabase/functions/chat/index.ts
           deno check --config supabase/functions/tests/deno.json supabase/functions/tests/*.ts
-      - name: Switching, limits and text
-        run: deno test --config supabase/functions/tests/deno.json --allow-env supabase/functions/tests/router_test.ts supabase/functions/tests/text_test.ts
+      - name: Switching, limits, text and model lists
+        run: deno test --config supabase/functions/tests/deno.json --allow-env supabase/functions/tests/router_test.ts supabase/functions/tests/text_test.ts supabase/functions/tests/catalog_test.ts
       - name: Start a local Supabase from schema.sql
         run: |
           # schema.sql already holds every migration, and the files alone don't build a new database.

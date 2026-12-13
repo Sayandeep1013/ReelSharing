@@ -18,8 +18,9 @@ So a reel costs about 3 OpenRouter requests (frames, summary, facts) instead of 
 - On: set `OPENROUTER_API_KEY` on the Render service. Without it nothing changes.
 - Off: remove the key, or it switches itself off at `OPENROUTER_UNTIL`
   (default `2026-12-16T07:59Z`). `OPENROUTER_MODEL` picks another model.
-- It uses the app's key for every job, whoever's Groq key the job runs on. A user's
-  saved OpenRouter key (for chat) is never used for this.
+- It only runs for reels saved on the app's keys (free reels). Reels saved on a user's own
+  keys use the models that user picked ([model-picking.md](model-picking.md)); Muse Ember is
+  one of them on their own OpenRouter key while it's free.
 
 ## Limits and fallback
 

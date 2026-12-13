@@ -6,10 +6,12 @@ import { openaiCompatible } from "../chat/openai.ts";
 import { CutOff, NoModel, Router, type RouterStore, tokens } from "../chat/router.ts";
 import { cleanSettings } from "../chat/settings.ts";
 import { classify, waitIn } from "../chat/errors.ts";
-import { mention, route } from "../chat/models.ts";
+import { builtInPicks, GROUPS, mention, route } from "../chat/models.ts";
 import type { ModelRequest } from "../chat/types.ts";
 
 const ALL = { groq: "ok", gemini: "ok", openrouter: "ok", openai: "ok", mistral: "ok" };
+// What migration 20261217_model_picks.sql gives keys saved before picking existed.
+const PICKED = Object.fromEntries(GROUPS.map((g) => [g.id, builtInPicks(g.id)]));
 const ASK = (): ModelRequest => ({ system: "s", history: [], question: "q", steps: [], tools: [], allowTools: true, maxTokens: 1000 });
 const limited = (text: string): Reply => ({ status: 429, body: { error: { message: text, code: "rate_limit_exceeded" } } });
 
@@ -31,7 +33,7 @@ function setup(script: Parameters<typeof provider>[0], options: { keys?: Record<
   let clock = 1_000_000;
   const router = new Router({
     keys: Object.fromEntries(Object.entries(options.keys ?? ALL).map(([k, status]) => [k, { secret: `key-${k}`, status }])),
-    settings: cleanSettings(options.settings ?? {}), rests: options.rests ?? {}, store,
+    settings: cleanSettings({ models: PICKED, ...(options.settings as object ?? {}) }), rests: options.rests ?? {}, store,
     model: (r) => openaiCompatible(r, fake.fetcher),
     now: () => clock, sleep: (ms) => (slept.push(ms), clock += ms, Promise.resolve()),
     deadline: clock + 100_000, firstReplyMs: 60, quietMs: 60,
@@ -208,6 +210,32 @@ test("settings: anything odd is dropped", () => {
   assert.deepEqual(s.purposes, { big: "anthropic_better" });
   assert.equal(s.only_chosen, false);
   assert.deepEqual(cleanSettings(null).limits, {});
+});
+
+test("a key is only used with models picked for it", async () => {
+  const t = setup([{ text: "ok" }], { settings: { models: { gemini: builtInPicks("gemini") } } });
+  assert.equal((await t.run()).route.id, "gemini");
+  await assert.rejects(setup([], { settings: { models: {} } }).run(), (e) => e instanceof NoModel && e.code === "no_key");
+});
+
+test("a picked model runs as picked, with its own price, and switches to the group's next pick", async () => {
+  const models = { openrouter: [{ model: "x-ai/grok-5", name: "Grok 5", price: { in: 3, out: 15 } }, ...builtInPicks("openrouter")] };
+  const t = setup([{ status: 503, body: "down" }, { text: "ok", usage: [1000, 100] }],
+    { keys: { openrouter: "ok" }, settings: { models, limits: { openrouter: 1 }, order: ["openrouter"] } });
+  const a = await t.run("openrouter");
+  assert.equal(t.sent[0].body.model, "x-ai/grok-5");
+  assert.equal(a.route.id, "openrouter");
+  assert.equal(a.instead, null, "the group's second pick is still the chosen group");
+  assert.deepEqual(t.log, ["rest openrouter:x-ai/grok-5 server"]);
+});
+
+test("settings keep well-formed picks only", () => {
+  const s = cleanSettings({
+    models: { groq: [{ model: "a", name: "A" }, { model: "a" }, { name: "no id" }, "x"], evil: [{ model: "b" }] },
+    saving: { text: [{ provider: "groq", model: "a", price: { in: -1, out: 1 } }, { provider: "nope", model: "b" }], vision: "x" },
+  });
+  assert.deepEqual(s.models, { groq: [{ model: "a", name: "A" }] });
+  assert.deepEqual(s.saving, { text: [{ provider: "groq", model: "a", name: "a" }], vision: [] });
 });
 
 test("token guesses err high, for Hindi too", () => {

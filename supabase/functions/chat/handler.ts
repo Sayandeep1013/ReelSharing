@@ -1,6 +1,8 @@
 // Requests from the app. The user is whoever the login says, never who the request says.
-import { SONNET, GROUPS, mention, type Route, route } from "./models.ts";
-import { cleanSettings, MAX_LIMIT, PURPOSES } from "./settings.ts";
+import { SONNET, GROUPS, mention, pickRoute, type Provider, PROVIDERS, type Route, route } from "./models.ts";
+import { cleanSettings, MAX_LIMIT, MAX_PICKS, MAX_SAVE_PICKS, PURPOSES } from "./settings.ts";
+import { CatalogError, listModels } from "./catalog.ts";
+import { resolvePicks } from "./picks.ts";
 import { type ChatOp, MAX_MEMORIES, type Message, type Store } from "./store.ts";
 import { NoModel, Router } from "./router.ts";
 import { type Answered, answer, type Event } from "./agent.ts";
@@ -51,9 +53,8 @@ export async function handle(body: Body, d: Deps): Promise<Response> {
       await store.clearMemories();
       return json({ ok: true });
     case "settings": return json(await settingsView(store));
-    case "settings_save":
-      await store.saveSettings(cleanSettings(body.settings));
-      return json(await settingsView(store));
+    case "settings_save": return await saveSettings(body, d);
+    case "models": return await models(body, d);
     case "prepare": return await prepare(d);
     default: return fail(400, "bad", "Unknown action");
   }
@@ -70,16 +71,46 @@ async function saveMemory(body: Body, id: string | null, store: Store): Promise<
 
 async function settingsView(store: Store) {
   const [settings, keys, rests, spent] = await Promise.all([store.settings(), store.keys(), store.rests(), store.spent()]);
-  const view = (g: { id: string; name: string; provider: string }, first: string, paid: boolean) => ({
+  const view = (g: { id: string; name: string; provider: string }, first: Route | null, paid: boolean) => ({
     id: g.id, name: g.name, provider: g.provider, paid,
-    model: route(first).label,
+    model: first?.label ?? "Pick a model",
+    needs_pick: !first,
     key: !keys[g.provider] ? "missing" : keys[g.provider].status === "invalid" ? "invalid" : "ok",
-    resting_until: rests[first] ? new Date(rests[first]).toISOString() : null,
+    resting_until: first && rests[first.id] ? new Date(rests[first.id]).toISOString() : null,
   });
-  return {
-    settings, spent, max_limit: MAX_LIMIT, purposes: PURPOSES,
-    models: [...GROUPS.map((g) => view(g, g.routes[0], g.paid)), view(SONNET, SONNET.id, true)],
+  const firstPick = (id: string) => {
+    const pick = settings.models[id]?.[0];
+    return pick ? pickRoute(id, pick) : null;
   };
+  return {
+    settings, spent, max_limit: MAX_LIMIT, purposes: PURPOSES, max_picks: MAX_PICKS, max_save_picks: MAX_SAVE_PICKS,
+    models: [...GROUPS.map((g) => view(g, firstPick(g.id), g.paid)), view(SONNET, route(SONNET.id), true)],
+  };
+}
+
+/** Saves what the app sent. Picked models are checked against the key's own list first. */
+async function saveSettings(body: Body, d: Deps): Promise<Response> {
+  const [stored, keys] = await Promise.all([d.store.settings(), d.store.keys()]);
+  const list = (provider: Provider) => listModels(provider, keys[provider].secret, d.fetcher);
+  const { models, saving, dropped } = await resolvePicks(body.settings, stored, keys, list);
+  // Parts the app didn't send stay as they were.
+  const sent = body.settings && typeof body.settings === "object" && !Array.isArray(body.settings) ? body.settings : {};
+  await d.store.saveSettings({ ...cleanSettings({ ...stored, ...sent }), models, saving });
+  return json({ ...await settingsView(d.store), dropped });
+}
+
+/** The models the user's key for one provider can use, and what each can do. */
+async function models(body: Body, d: Deps): Promise<Response> {
+  const provider = body.provider as Provider;
+  if (!PROVIDERS.includes(provider)) return fail(400, "bad", "Unknown provider.");
+  const key = (await d.store.keys())[provider];
+  if (!key) return fail(400, "no_key", "Add this key first.");
+  try {
+    return json({ provider, models: await listModels(provider, key.secret, d.fetcher) });
+  } catch (e) {
+    if (e instanceof CatalogError) return fail(e.code === "key" ? 400 : 502, e.code, e.message);
+    throw e;
+  }
 }
 
 /** Makes the meaning-search numbers for a few saves. The app calls it until nothing is left. */

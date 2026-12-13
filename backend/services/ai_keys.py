@@ -10,7 +10,7 @@ import asyncio
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 from groq import AsyncGroq, Groq
@@ -91,6 +91,8 @@ class KeySet:
     jina: str | None
     tavily: str | None
     user_id: str | None = None
+    # The user's other working keys (provider -> secret), for the models they picked for saving.
+    secrets: dict = field(default_factory=dict, compare=False, hash=False)
 
 
 class KeyProblem(RuntimeError):
@@ -146,8 +148,9 @@ def own_keys(user_id: str, stored: dict | None = None) -> KeySet | None:
         row = stored.get(name)
         return row["secret"] if row and row.get("status") != "invalid" else None
 
+    others = {p: r["secret"] for p, r in stored.items() if r.get("status") != "invalid"}
     return KeySet("own", groq["secret"], usable("groq_vision") or groq["secret"],
-                  usable("jina"), usable("tavily"), user_id)
+                  usable("jina"), usable("tavily"), user_id, others)
 
 
 def free_reels_used(user_id: str) -> int:

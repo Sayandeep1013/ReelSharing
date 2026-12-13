@@ -20,6 +20,9 @@ android {
         buildConfigField 'String', 'SUPABASE_KEY', configString('REELSHARING_SUPABASE_KEY')
         buildConfigField 'String', 'API_URL', configString('REELSHARING_API_URL')
         buildConfigField 'String', 'WEB_URL', configString('REELSHARING_WEB_URL', 'https://reel-sharing.vercel.app')
+        // The Google Cloud "Web application" client that Supabase checks tokens against. Not a secret.
+        // Empty: the app signs in through the browser only.
+        buildConfigField 'String', 'GOOGLE_CLIENT_ID', configString('REELSHARING_GOOGLE_CLIENT_ID')
     }
     buildFeatures { buildConfig true }
     testOptions {
@@ -39,6 +42,10 @@ android {
 }
 
 dependencies {
+    // Google's account sheet inside the app (GoogleSignIn). The first libraries the app ships with.
+    implementation 'androidx.credentials:credentials:1.6.0'
+    implementation 'androidx.credentials:credentials-play-services-auth:1.6.0'
+    implementation 'com.google.android.libraries.identity.googleid:googleid:1.2.1'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
     // The phone's real database, alarms and notifications, in unit tests.

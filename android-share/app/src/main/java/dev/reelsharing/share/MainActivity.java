@@ -839,35 +839,46 @@ public final class MainActivity extends Activity {
     // ── Signed out / sign-in ───────────────────────────────────────────────
 
     private void showSignedOut() {
+        showSignIn(false);
+    }
+
+    /** The film strip, the words and Google's button; {@code busy}: the account is being opened. */
+    private void showSignIn(boolean busy) {
         nav(false);
         handler.removeCallbacks(poll);
         handler.removeCallbacks(tick);
         skeletonBar = null;
         syncState = SYNC_IDLE;
         screen.clear();
-        screen.add(Sheet.label(this, "ReelSharing", Sheet.TEXT), 0);
-        TextView title = Sheet.text(this, "Your saved reels,\nremembered.", 40, Sheet.TEXT, Sheet.HEAD);
-        title.setLineSpacing(0, 0.95f);
-        screen.add(title, 64);
-        screen.add(Sheet.text(this, "Share a reel, short or post to ReelSharing and keep scrolling. "
-                + "We summarise it, pull out what to do with it, and show you what's waiting "
-                + "every time you open the app.", 16, Sheet.MUTED, Sheet.BODY), 14);
+        View hello = SignInView.make(this, fullHeight(), busy, v -> signInWithGoogle());
+        screen.add(hello, 0);
+        screen.scroll.post(() -> {
+            int h = fullHeight();
+            if (h > 0 && hello.getLayoutParams().height != h) {
+                hello.getLayoutParams().height = h;
+                hello.requestLayout();
+            }
+        });
+    }
 
-        String[] steps = {"01  SIGN IN ONCE", "02  SHARE → REELSHARING", "03  COME BACK HERE"};
-        LinearLayout list = Sheet.column(this, 0);
-        for (String step : steps) {
-            TextView line = Sheet.text(this, step, 13, Sheet.TEXT, Sheet.MONO);
-            line.setLetterSpacing(0.08f);
-            line.setPadding(0, Sheet.px(this, 12), 0, Sheet.px(this, 12));
-            list.addView(line);
-            View rule = new View(this);
-            rule.setBackgroundColor(Sheet.LINE);
-            list.addView(rule, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Sheet.px(this, 1)));
-        }
-        screen.add(list, 28);
-        screen.add(Sheet.button(this, "Sign in with Google", true, v -> startLogin()), 36);
-        screen.add(Sheet.button(this, UpdateNotice.available(this) ? "Update available" : "Check for updates",
-                false, v -> openUpdates()), 10);
+    /** What the screen shows below the status bar: the sign-in screen fills it and doesn't scroll. */
+    private int fullHeight() {
+        int h = screen.scroll.getHeight() - screen.column.getPaddingTop() - screen.column.getPaddingBottom();
+        return h > 0 ? h : (int) (getResources().getDisplayMetrics().heightPixels * 0.86f);
+    }
+
+    private void signInWithGoogle() {
+        GoogleSignIn.start(this, client, new GoogleSignIn.Done() {
+            @Override public void opening() { if (!isDestroyed()) showSignIn(true); }
+            @Override public void signedIn() { if (!isDestroyed()) start(); }
+            @Override public void useBrowser() { if (!isDestroyed()) startLogin(); }
+            @Override public void cancelled() { }
+            @Override public void failed(String why) {
+                if (isDestroyed()) return;
+                showSignIn(false);
+                toast(why);
+            }
+        });
     }
 
     private void startLogin() {

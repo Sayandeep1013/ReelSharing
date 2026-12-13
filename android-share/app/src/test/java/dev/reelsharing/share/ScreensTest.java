@@ -150,6 +150,29 @@ public final class ScreensTest {
         Look.clear(context);
     }
 
+    @Test public void signingIn() throws Exception {
+        SettingsActivity host = open(SettingsActivity.class);   // any activity: the sign-in screen is one view
+        for (boolean busy : new boolean[]{false, true}) {
+            android.widget.FrameLayout box = new android.widget.FrameLayout(host);
+            View hello = SignInView.make(host, 2200, busy, v -> { });
+            box.addView(hello, new android.widget.FrameLayout.LayoutParams(1080, 2200));
+            box.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(2200, View.MeasureSpec.EXACTLY));
+            box.layout(0, 0, 1080, 2200);
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(2, java.util.concurrent.TimeUnit.SECONDS);   // the strip has landed
+            drawView(box, busy ? "signin-busy" : "signin");
+            assertEquals(!busy, hasText(hello, "Continue with Google"));
+            assertEquals(busy, hasText(hello, "Getting your saves"));
+        }
+        assertEquals("the nonce's hash, as Google and Supabase compute it",
+                "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", GoogleSignIn.sha256("hello"));
+    }
+
+    private static boolean hasText(View root, String text) {
+        java.util.ArrayList<View> found = new java.util.ArrayList<>();
+        root.findViewsWithText(found, text, View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION);
+        return !found.isEmpty();
+    }
+
     @Test public void everyWrappedCard() throws Exception {
         WrappedActivity wrapped = open(WrappedActivity.class);
         assertFalse("12 saves are enough", wrapped.isFinishing());

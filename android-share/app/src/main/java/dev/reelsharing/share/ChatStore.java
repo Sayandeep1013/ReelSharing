@@ -120,13 +120,14 @@ final class ChatStore {
         for (String part : parts) {
             if (part.isEmpty()) continue;
             java.util.Set<String> ids = new java.util.HashSet<>();
+            String like = "%" + part.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
             try (Cursor c = helper.getReadableDatabase().rawQuery(
                     "SELECT DISTINCT chat_id FROM chat WHERE lower(text) LIKE ? ESCAPE '\\'",
-                    new String[]{"%" + part.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"})) {
+                    new String[]{like})) {
                 while (c.moveToNext()) ids.add(c.getString(0));
             }
             try (Cursor c = helper.getReadableDatabase().rawQuery(
-                    "SELECT id FROM chats WHERE deleted = 0 AND lower(title) LIKE ?", new String[]{"%" + part + "%"})) {
+                    "SELECT id FROM chats WHERE deleted = 0 AND lower(title) LIKE ? ESCAPE '\\'", new String[]{like})) {
                 while (c.moveToNext()) ids.add(c.getString(0));
             }
             if (hit == null) hit = ids; else hit.retainAll(ids);

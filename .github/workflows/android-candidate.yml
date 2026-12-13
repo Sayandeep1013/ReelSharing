@@ -54,6 +54,7 @@ jobs:
           REELSHARING_SUPABASE_URL: ${{ vars.REELSHARING_SUPABASE_URL }}
           REELSHARING_SUPABASE_KEY: ${{ vars.REELSHARING_SUPABASE_KEY }}
           REELSHARING_API_URL: ${{ vars.REELSHARING_API_URL }}
+          REELSHARING_GOOGLE_CLIENT_ID: ${{ vars.REELSHARING_GOOGLE_CLIENT_ID }}
         run: |
           set -euo pipefail
           test "$REELSHARING_SUPABASE_URL" = "https://rakdgyqkptufazzuefwc.supabase.co"

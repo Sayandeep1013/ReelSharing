@@ -124,6 +124,16 @@ final class ReelClient {
         }
     }
 
+    /** Signed in with Google's sheet inside the app (GoogleSignIn): Google's id token becomes a session. */
+    void completeGoogle(String idToken, String nonce) throws Exception {
+        JSONObject session = token("id_token", new JSONObject().put("provider", "google")
+                .put("id_token", idToken).put("nonce", nonce));
+        Vault.get(context).clear(); // possibly another account: never show its saves
+        Images.clear(context);
+        KeysActivity.remember(context, null);
+        saveSession(session);
+    }
+
     String returnShare() {
         synchronized (ReelClient.class) {
             String raw = store.read(RETURN_SHARE);
@@ -462,7 +472,7 @@ final class ReelClient {
         final String body;
         Response(int status, String body) { this.status = status; this.body = body; }
     }
-    private static final class AuthRejected extends IOException {}
+    static final class AuthRejected extends IOException {}
 
     /** A non-2xx answer. {@link #detail} is the server's sentence for the user, if it sent one. */
     static final class ApiError extends IOException {

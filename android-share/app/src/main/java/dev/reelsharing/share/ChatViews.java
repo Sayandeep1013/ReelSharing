@@ -105,7 +105,7 @@ final class ChatViews {
         }
         row.setContentDescription(title + (s.pinned ? ", pinned" : "") + ". " + last);
         row.setOnClickListener(click);
-        return row;
+        return Motion.pressRow(row);
     }
 
     // ── A question ─────────────────────────────────────────────────────────
@@ -310,7 +310,7 @@ final class ChatViews {
         row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         if (note == null) row.setAlpha(0.55f);
         row.setOnClickListener(v -> open(activity, id));
-        return row;
+        return Motion.pressRow(row);
     }
 
     private static void open(Activity activity, String id) {

@@ -102,7 +102,7 @@ final class SaveRows {
         if ("done".equals(note.optString("user_state")) || "archived".equals(note.optString("user_state"))) {
             row.setAlpha(0.55f);
         }
-        return row;
+        return Motion.pressRow(row);
     }
 
     /** Grey status line; only the words you should act on (NEW / FAILED / PROCESSING) are orange. */

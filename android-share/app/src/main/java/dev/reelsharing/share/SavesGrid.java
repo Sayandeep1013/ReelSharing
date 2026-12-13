@@ -82,8 +82,35 @@ final class SavesGrid {
     }
 
     /** Fills {@code box} with the saves that pass; says why it's empty when none do. */
+    /** Saves the grid has already shown: a redraw springs in only the ones that just landed. */
+    private static final Motion.Arrivals ARRIVALS = new Motion.Arrivals();
+    /** The cover just picked or unpicked: it springs to its new size on the redraw instead of jumping. */
+    private static String justPicked;
+
     static void fill(Activity activity, LinearLayout box, JSONArray source, String filter, String query, Map<String, String> names, Host host) {
         box.removeAllViews();
+        List<String> landed = new java.util.ArrayList<>();
+        for (int i = 0; source != null && i < source.length(); i++) {
+            JSONObject note = source.optJSONObject(i);
+            if (note != null && ARRIVALS.isNew(arrivalKey(note))) landed.add(note.optString("id"));
+        }
+        ARRIVALS.drawn();
+        try {
+            fillNow(activity, box, source, filter, query, names, host, landed);
+        } finally {
+            justPicked = null;
+        }
+    }
+
+    /** By the video, not the id: a share's phone-only row and the server's row that replaces it are one arrival. */
+    private static String arrivalKey(JSONObject note) {
+        String url = note.optString("original_url");
+        String key = url.isEmpty() ? null : ShareLinks.key(url);
+        return key != null ? key : note.optString("id");
+    }
+
+    private static void fillNow(Activity activity, LinearLayout box, JSONArray source, String filter, String query,
+                                Map<String, String> names, Host host, List<String> landed) {
         List<JSONObject> shown = new java.util.ArrayList<>();
         for (int i = 0; source != null && i < source.length(); i++) {
             JSONObject note = source.optJSONObject(i);
@@ -101,7 +128,12 @@ final class SavesGrid {
         int columns = Look.columns(activity);
         if (columns == 0) {
             LinearLayout list = Sheet.column(activity, 10);
-            for (JSONObject note : shown) list.addView(SaveRows.row(activity, note, names, host::changed));
+            for (JSONObject note : shown) {
+                View row = SaveRows.row(activity, note, names, host::changed);
+                list.addView(row);
+                int at = landed.indexOf(note.optString("id"));
+                if (at >= 0) Motion.arrive(row, at);
+            }
             box.addView(list, Sheet.wide(activity, 14));
             return;
         }
@@ -115,7 +147,10 @@ final class SavesGrid {
             }
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
             if (i % columns > 0) p.leftMargin = gap;
-            row.addView(cell(activity, shown.get(i), columns, host), p);
+            View cell = cell(activity, shown.get(i), columns, host);
+            row.addView(cell, p);
+            int at = landed.indexOf(shown.get(i).optString("id"));
+            if (at >= 0) Motion.arrive(cell, at);
         }
         for (int i = shown.size() % columns; i > 0 && i < columns; i++) {   // keep the last row's covers the same size
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, 1, 1);
@@ -148,9 +183,18 @@ final class SavesGrid {
         cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
         String url = Labels.cover(note);
         if (url != null) Images.load(cover, url, activity.getResources().getDisplayMetrics().widthPixels / columns);
+        if (id.equals(justPicked)) {   // just tapped: spring from the old size to the new one
+            float from = on ? 1f : 0.9f;
+            float to = on ? 0.9f : 1f;
+            cover.setScaleX(from);
+            cover.setScaleY(from);
+            cover.animate().scaleX(to).scaleY(to).setDuration(300).setInterpolator(Motion.SPRING).start();
+        }
         if (on) {   // picked: the cover shrinks inside an orange edge
-            cover.setScaleX(0.9f);
-            cover.setScaleY(0.9f);
+            if (!id.equals(justPicked)) {
+                cover.setScaleX(0.9f);
+                cover.setScaleY(0.9f);
+            }
             cover.setBackground(Sheet.shape(Sheet.RAISED, corner, 0, 0));
             cover.setClipToOutline(true);
         }
@@ -209,6 +253,7 @@ final class SavesGrid {
         frame.setOnClickListener(v -> {
             if (host.selected() != null) {
                 if (!host.selected().remove(id)) host.selected().add(id);
+                justPicked = id;
                 Rows.buzz(v);
                 host.selectionChanged();
             } else if (Vault.get(activity).note(id) == null) {

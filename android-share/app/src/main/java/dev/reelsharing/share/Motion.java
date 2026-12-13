@@ -4,8 +4,12 @@ import android.annotation.SuppressLint;
 import android.animation.TimeInterpolator;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.animation.OvershootInterpolator;
 import android.view.animation.PathInterpolator;
+
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * The app's small motions, in one place so they all feel alike: a soft squeeze when you press,
@@ -60,5 +64,48 @@ final class Motion {
         view.setAlpha(0f);
         view.setTranslationY(Sheet.px(view.getContext(), 10));
         view.animate().alpha(1f).translationY(0).setDuration(240).setInterpolator(OUT).start();
+    }
+
+    /**
+     * Something new joins a list (a save that just landed, a chat message): it rises a little,
+     * grows from 94% and fades in, springing into place. {@code order} staggers several at once.
+     */
+    static void arrive(View view, int order) {
+        float alpha = view.getAlpha();
+        view.setAlpha(0f);
+        view.setScaleX(0.94f);
+        view.setScaleY(0.94f);
+        view.setTranslationY(Sheet.px(view.getContext(), 14));
+        view.animate().alpha(alpha).scaleX(1f).scaleY(1f).translationY(0)
+                .setStartDelay(Math.min(order, 6) * 45L).setDuration(380).setInterpolator(SPRING).start();
+    }
+
+    /** Lay a list's children in one after another: for a list that's been filled for the first time. */
+    static void cascade(ViewGroup list) {
+        for (int i = 0; i < list.getChildCount(); i++) arrive(list.getChildAt(i), i);
+    }
+
+    /**
+     * Remembers which items a screen has shown, so a redraw only animates what's really new.
+     * Nothing animates on the first draw: opening a screen shouldn't make everything bounce.
+     */
+    static final class Arrivals {
+        private final Set<String> seen = new HashSet<>();
+        private boolean primed;
+
+        /** True when {@code id} wasn't there before (and this isn't the first draw). Marks it seen. */
+        boolean isNew(String id) {
+            return seen.add(id) && primed;
+        }
+
+        /** Mark an id seen without asking: for items that exist but aren't on screen right now. */
+        void know(String id) {
+            seen.add(id);
+        }
+
+        /** Call after each draw. */
+        void drawn() {
+            primed = true;
+        }
     }
 }

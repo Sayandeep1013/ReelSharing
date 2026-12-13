@@ -54,6 +54,8 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
     private EditText input;
     private TextView send;
     private TextView model;
+    /** Messages already drawn: a redraw springs in only the new ones. */
+    private final Motion.Arrivals arrivals = new Motion.Arrivals();
     private LinearLayout chips;  // the save it's about, or model names while typing "@"
     private TextView liveStatus;
     private LinearLayout about;   // "Talking about" and the covers of the saves the last answer was about
@@ -207,6 +209,7 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
             row.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
             row.setContentDescription("Ask: " + q);
             row.setOnClickListener(v -> ask(q));
+            Motion.pressRow(row);
             list.addView(row);
         }
         return list.getChildCount() == 0 ? null : list;
@@ -280,6 +283,7 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
         send.setPadding(0, Sheet.px(this, 10), 0, 0);
         send.setContentDescription("Send");
         send.setOnClickListener(v -> ask(input.getText().toString()));
+        Motion.press(send, 0.88f);
         row.addView(send, new LinearLayout.LayoutParams(Sheet.px(this, 42), Sheet.px(this, 42)));
         box.addView(row, Sheet.wide(this, 0));
         paintSend();
@@ -410,6 +414,7 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
     private void render(boolean end) {
         boolean follow = end || atBottom();
         int y = screen.scroll.getScrollY();
+        boolean wasLive = liveText != null;   // an answer that was already streaming in shouldn't fade in again
         screen.clear();
         liveStatus = null;
         liveText = null;
@@ -419,23 +424,31 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
         if (messages.isEmpty()) {
             paintAbout(messages);
             empty();
+            arrivals.drawn();
             return;
         }
         for (ChatStore.Message m : messages) {
             if (!m.mine()) {
-                screen.add(ChatViews.answer(this, m, this), 14);
+                View answer = ChatViews.answer(this, m, this);
+                screen.add(answer, 14);
+                if (arrivals.isNew(m.id) && !wasLive) Motion.arrive(answer, 0);
                 continue;
             }
-            screen.add(ChatViews.question(this, m), screen.column.getChildCount() == 0 ? 0 : 18);
+            View question = ChatViews.question(this, m);
+            screen.add(question, screen.column.getChildCount() == 0 ? 0 : 18);
+            if (arrivals.isNew(m.id)) Motion.arrive(question, 0);
             if (Chat.live != null && Chat.live.questionId.equals(m.id)) {
                 liveStatus = ChatViews.mono(this, "", Sheet.MUTED);
                 Sheet.pulse(liveStatus);
                 screen.add(liveStatus, 18);
+                if (arrivals.isNew("live:" + m.id)) Motion.arrive(liveStatus, 1);
                 liveText = ChatViews.body(this);
                 screen.add(liveText, 0);
                 paintLive();
             } else if (!m.state.isEmpty()) {
-                screen.add(ChatViews.failure(this, m, this), 18);
+                View failure = ChatViews.failure(this, m, this);
+                screen.add(failure, 18);
+                if (arrivals.isNew("failed:" + m.id + ":" + m.state)) Motion.arrive(failure, 0);
             }
         }
         ChatStore.Message last = messages.get(messages.size() - 1);
@@ -445,8 +458,13 @@ public final class ChatActivity extends Activity implements Chat.Listener, ChatV
                 // The follow-ups wait at the bottom, just above the box, as in the mockup.
                 screen.column.addView(new View(this), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
                 screen.add(next, 14);
+                if (arrivals.isNew("next:" + last.id)) {
+                    if (next instanceof ViewGroup) Motion.cascade((ViewGroup) next);
+                    else Motion.arrive(next, 1);
+                }
             }
         }
+        arrivals.drawn();
         paintAbout(messages);
         if (follow) toBottom(); else Scrolls.keep(screen.scroll, y);
     }

@@ -40,6 +40,6 @@ final class Icons {
         box.setBackground(Sheet.ripple(context, Sheet.px(context, 12)));
         box.setClickable(true);
         if (click != null) box.setOnClickListener(click);
-        return box;
+        return Motion.press(box, 0.86f);
     }
 }

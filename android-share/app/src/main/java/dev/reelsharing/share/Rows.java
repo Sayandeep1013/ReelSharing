@@ -1,6 +1,8 @@
 package dev.reelsharing.share;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -55,12 +57,21 @@ final class Rows {
         track.addView(knob, new LinearLayout.LayoutParams(Sheet.px(activity, 22), Sheet.px(activity, 22)));
         row.addView(track, new LinearLayout.LayoutParams(Sheet.px(activity, 48), Sheet.px(activity, 28)));
         boolean[] state = {on};
+        // The knob slides (stretching a little as it goes) and the track's colour blends, instead of jumping.
+        float travel = Sheet.px(activity, 48 - 6 - 22);
+        GradientDrawable trackFill = Sheet.shape(on ? Sheet.SIGNAL : Sheet.LINE, Sheet.px(activity, 99), 0, 0);
+        GradientDrawable knobFill = Sheet.shape(on ? Sheet.BG : Sheet.TEXT, Sheet.px(activity, 11), 0, 0);
+        track.setGravity(Gravity.START);
+        track.setBackground(trackFill);
+        knob.setBackground(knobFill);
+        knob.setTranslationX(on ? travel : 0);
         Runnable paint = () -> {
-            track.setGravity(state[0] ? Gravity.END : Gravity.START);
-            track.setBackground(Sheet.shape(state[0] ? Sheet.SIGNAL : Sheet.LINE, Sheet.px(activity, 99), 0, 0));
-            knob.setBackground(Sheet.shape(state[0] ? Sheet.BG : Sheet.TEXT, Sheet.px(activity, 11), 0, 0));
+            boolean now = state[0];
+            knob.setScaleX(1.35f);
+            knob.animate().translationX(now ? travel : 0).scaleX(1f).setDuration(340).setInterpolator(Motion.SPRING).start();
+            blend(trackFill, now ? Sheet.LINE : Sheet.SIGNAL, now ? Sheet.SIGNAL : Sheet.LINE);
+            blend(knobFill, now ? Sheet.TEXT : Sheet.BG, now ? Sheet.BG : Sheet.TEXT);
         };
-        paint.run();
         row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
             @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(host, info);
@@ -76,6 +87,14 @@ final class Rows {
             flip.flipped(state[0]);
         });
         return row;
+    }
+
+    /** Fade a shape's fill from one colour to another. */
+    private static void blend(GradientDrawable shape, int from, int to) {
+        ValueAnimator colour = ValueAnimator.ofArgb(from, to);
+        colour.setDuration(200);
+        colour.addUpdateListener(a -> shape.setColor((int) a.getAnimatedValue()));
+        colour.start();
     }
 
     /** A row of choices where one is picked. */
@@ -95,6 +114,7 @@ final class Rows {
                 buzz(v);
                 pick.picked(option);
             });
+            Motion.press(b, 0.94f);
             row.addView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         }
         return row;

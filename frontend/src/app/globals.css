@@ -262,7 +262,7 @@
       position: fixed; inset: auto 0 0; height: calc(64px + env(safe-area-inset-bottom)); flex-direction: row;
       background: var(--bg); border: 0; border-top: 1px solid var(--line); padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); z-index: 30;
     }
-    .rail .name, .rail hr, .rail .grow, .rail .theme, .rail em, .rail .wide { display: none !important; }
+    .rail .brand, .rail .name, .rail hr, .rail .grow, .rail .theme, .rail em, .rail .wide { display: none !important; }
     .rail .go { justify-content: center; gap: 0; }
     .rail .go span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
     .main { padding: 16px 16px 96px; }
@@ -525,6 +525,7 @@
     .talks { grid-template-columns: minmax(0, 1fr); gap: 20px; }
     .talks aside { border: 0; padding: 0; }
     .talks .chat { min-height: calc(100dvh - 200px); }
+    .talks .say { bottom: calc(76px + env(safe-area-inset-bottom)); }
     .talks.reading aside { display: none; }
     .talks:not(.reading) .chat { display: none; }
   }

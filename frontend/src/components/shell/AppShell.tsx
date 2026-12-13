@@ -70,7 +70,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="app">
       <nav className="rail" aria-label="Main">
-        <Link href="/dashboard" aria-label="ReelSharing home"><Wordmark /></Link>
+        <Link href="/dashboard" aria-label="ReelSharing home" className="brand"><Wordmark /></Link>
         {main.map(link)}
         <hr />
         {more.map(link)}

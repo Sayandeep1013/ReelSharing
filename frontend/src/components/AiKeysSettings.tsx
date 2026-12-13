@@ -1,9 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { ArrowLeft, ExternalLink, Loader2 } from "lucide-react";
+import { forgetModelLists } from "@/components/ModelPicker";
+import { ChatModels, isChatKey, SavingModels, useModelSettings } from "@/components/ModelPicks";
 import { deleteAiKey, fetchAiKeys, saveAiKey } from "@/lib/api";
 import { useAccessToken } from "@/lib/use-access-token";
 import type { AiAccount, AiKeyStatus, AiMode } from "@/types";
@@ -22,22 +24,32 @@ function keyStatus(k: AiKeyStatus): { text: string; tone: string } {
   return { text: `${masked} · Working`, tone: "text-ink" };
 }
 
-function KeyRow({ k, token, onChange }: { k: AiKeyStatus; token: string; onChange: (a: AiAccount) => void }) {
+function KeyRow({ k, token, onChange, onSaved, onRemoved, children }: {
+  k: AiKeyStatus;
+  token: string;
+  onChange: (a: AiAccount) => void;
+  /** wasSet: the key replaced one that was there. */
+  onSaved?: (wasSet: boolean) => void;
+  onRemoved?: () => void;
+  children?: ReactNode;
+}) {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState<"save" | "remove" | null>(null);
   const [error, setError] = useState("");
   const status = keyStatus(k);
 
-  async function save(e: React.FormEvent) {
+  async function save(e: FormEvent) {
     e.preventDefault();
     const key = draft.trim();
     if (!key || busy || !token) return;
     setBusy("save");
     setError("");
+    const wasSet = k.set;
     try {
       onChange(await saveAiKey(token, k.provider, key));
       setDraft("");
       toast.success(`${k.label} key saved`);
+      onSaved?.(wasSet);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Could not save the key");
     } finally {
@@ -52,6 +64,7 @@ function KeyRow({ k, token, onChange }: { k: AiKeyStatus; token: string; onChang
     try {
       onChange(await deleteAiKey(token, k.provider));
       toast.success(`${k.label} key removed`);
+      onRemoved?.();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Could not remove the key");
     } finally {
@@ -102,6 +115,7 @@ function KeyRow({ k, token, onChange }: { k: AiKeyStatus; token: string; onChang
       </form>
 
       {error && <p className="text-sm font-semibold text-danger">{error}</p>}
+      {children}
     </div>
   );
 }
@@ -110,6 +124,10 @@ export default function AiKeysSettings() {
   const { token } = useAccessToken();
   const [account, setAccount] = useState<AiAccount | null>(null);
   const [loadError, setLoadError] = useState("");
+  const picks = useModelSettings(token);
+  const reloadPicks = picks.load;
+  // A chat key that was just added: its box asks for its models.
+  const [justAdded, setJustAdded] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!token) return;
@@ -124,6 +142,20 @@ export default function AiKeysSettings() {
   useEffect(() => { load(); }, [load]);
 
   const limit = account?.free_reels.limit ?? 5;
+  const noSummaryModel = !!account?.keys.some((k) => k.provider === "groq" && k.set)
+    && !!picks.view && picks.view.settings.saving.text.length === 0;
+
+  function keySaved(k: AiKeyStatus, wasSet: boolean) {
+    forgetModelLists(k.provider);
+    reloadPicks();
+    if (!wasSet && isChatKey(k)) setJustAdded(k.provider);
+  }
+
+  function keyRemoved(k: AiKeyStatus) {
+    forgetModelLists(k.provider);
+    if (justAdded === k.provider) setJustAdded(null);
+    reloadPicks();
+  }
 
   return (
     <div className="max-w-3xl space-y-4">
@@ -143,6 +175,11 @@ export default function AiKeysSettings() {
             <p className="text-sm text-dim">{MODE[account.mode]?.detail}</p>
           </div>
         )}
+        {noSummaryModel && (
+          <a href="#saving-reels" className="note-line bad font-semibold hover:underline">
+            Reels can’t be saved on your keys until you pick a model that writes summaries.
+          </a>
+        )}
       </div>
 
       {loadError ? (
@@ -155,7 +192,29 @@ export default function AiKeysSettings() {
           {[0, 1].map((i) => <div key={i} className="pulse h-40 rounded-2xl" />)}
         </div>
       ) : (
-        account.keys.map((k) => <KeyRow key={k.provider} k={k} token={token} onChange={setAccount} />)
+        <>
+          {account.keys.map((k) => (
+            <KeyRow
+              key={k.provider}
+              k={k}
+              token={token}
+              onChange={setAccount}
+              onSaved={(wasSet) => keySaved(k, wasSet)}
+              onRemoved={() => keyRemoved(k)}
+            >
+              {k.set && isChatKey(k) && (
+                <ChatModels
+                  token={token}
+                  provider={k.provider}
+                  state={picks}
+                  prompt={justAdded === k.provider}
+                  onPrompted={() => setJustAdded(null)}
+                />
+              )}
+            </KeyRow>
+          ))}
+          <SavingModels token={token} keys={account.keys} state={picks} />
+        </>
       )}
     </div>
   );

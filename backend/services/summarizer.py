@@ -1,12 +1,13 @@
 """
-Generate structured note output with a Groq text model, on the job's Groq key (services/ai_keys.py).
-While Muse Ember is free on OpenRouter, it answers first and Groq is the fallback (services/openrouter.py).
+Generate structured note output with a text model.
+On the user's own keys: the models they picked for summaries, in order (services/save_models.py).
+On the app's keys: Muse Ember on OpenRouter while it's free, then Groq (services/openrouter.py).
 """
 import json
 import logging
 from types import SimpleNamespace
 from config import settings
-from services import ai_keys, openrouter
+from services import ai_keys, openrouter, save_models
 from services.content_details import (
     CATEGORIES, SCHEMAS, evidence_records, media_duration, normalize_category, normalize_details,
 )
@@ -20,12 +21,19 @@ class SummaryFailed(RuntimeError):
 
 
 async def _complete(**kwargs):
-    """A chat completion: Muse Ember on OpenRouter while it's free, else the job's Groq key."""
-    text = await openrouter.chat(
-        kwargs["messages"], max_tokens=kwargs.get("max_tokens") or 1024, temperature=kwargs.get("temperature"),
+    """
+    A chat completion. On the user's own keys: their picked models for summaries (`model` is
+    ignored). On the app's keys: Muse Ember while it's free, else Groq.
+    """
+    options = dict(
+        max_tokens=kwargs.get("max_tokens") or 1024, temperature=kwargs.get("temperature"),
         json_mode=(kwargs.get("response_format") or {}).get("type") == "json_object",
         reasoning_effort=kwargs.get("reasoning_effort"),
     )
+    if ai_keys.current().source == "own":
+        text = await save_models.complete(kwargs["messages"], **options)
+    else:
+        text = await openrouter.chat(kwargs["messages"], **options)
     if text is not None:
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
     return await ai_keys.groq_text().chat.completions.create(**kwargs)

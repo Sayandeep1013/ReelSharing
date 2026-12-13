@@ -8,6 +8,8 @@ import { anthropic } from "../chat/anthropic.ts";
 import { openaiCompatible } from "../chat/openai.ts";
 import { handle, MAX_PER_DAY } from "../chat/handler.ts";
 import { Store } from "../chat/store.ts";
+import { cleanSettings } from "../chat/settings.ts";
+import { builtInPicks } from "../chat/models.ts";
 
 const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
 let me = "", other = "";
@@ -47,6 +49,8 @@ before(async () => {
     else other = data.user.id;
   }
   for (const user of [me, other]) await must(db.rpc("set_user_ai_key", { p_user_id: user, p_provider: "groq", p_secret: `gsk-${user}`, p_last4: "test" }));
+  // As migration 20261217_model_picks.sql leaves keys saved before picking existed.
+  for (const user of [me, other]) await new Store(db, user).saveSettings(cleanSettings({ models: { groq: builtInPicks("groq") } }));
 
   await save(me, "slave", {
     title: "Shadow Slave: is Sunny a good protagonist?", summary: "A creator reviews the web novel and its main character.",
@@ -200,7 +204,7 @@ test("a model for big questions writes the answer; the everyday one picked the t
   await must(db.rpc("set_user_ai_key", { p_user_id: me, p_provider: "anthropic", p_secret: "sk-ant", p_last4: "test" }));
   const store = new Store(db, me);
   const base = await store.settings();
-  await store.saveSettings({ ...base, purposes: { big: "anthropic" }, limits: { anthropic: 1 } });
+  await store.saveSettings({ ...base, purposes: { big: "anthropic" }, limits: { anthropic: 1 }, models: { ...base.models, anthropic: builtInPicks("anthropic") } });
   const t = await ask("which themes do my web design reels have", (s, n) => {
     if (n === 0) return { calls: [["collect_facts", { topic: "web design" }]] };
     assert.ok(s.url.includes("anthropic"), s.url);
@@ -553,6 +557,35 @@ test("settings show which keys work and never the keys themselves", async () => 
   assert.equal(view.models.find((m: Any) => m.id === "groq").key, "ok");
   assert.equal(view.models.find((m: Any) => m.id === "openai").key, "missing");
   await new Store(db, me).saveSettings(Object.assign(view.settings, { order: [], limits: {} }));
+});
+
+test("models on a key can be listed and picked; a new key does nothing until then", async () => {
+  await must(db.rpc("set_user_ai_key", { p_user_id: me, p_provider: "mistral", p_secret: "sk-mis", p_last4: "test" }));
+  const seen: string[] = [];
+  const fetcher = ((input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    seen.push(`${url} ${JSON.stringify(init?.headers ?? {})}`);
+    if (url.startsWith("https://api.mistral.ai/v1/models")) {
+      return Promise.resolve(Response.json({ data: [{ id: "mistral-large-3", name: "Mistral Large 3", max_context_length: 128000, capabilities: { completion_chat: true, function_calling: true } }] }));
+    }
+    return Promise.resolve(Response.json({ data: [{ id: "mistralai/mistral-large-3", name: "Mistral Large 3", context_length: 128000,
+      pricing: { prompt: "0.000002", completion: "0.000006" }, supported_parameters: ["tools"] }] }));
+  }) as typeof fetch;
+  const deps = { store: new Store(db, me), model: () => { throw new Error(); }, embed: null, fetcher, background: () => {} };
+  const before = await (await handle({ action: "settings" }, deps)).json();
+  assert.equal(before.models.find((m: Any) => m.id === "mistral").needs_pick, true);
+  const listed = await (await handle({ action: "models", provider: "mistral" }, deps)).json();
+  assert.deepEqual(listed.models.map((m: Any) => [m.id, m.price]), [["mistral-large-3", { in: 2, out: 6 }]]);
+  assert.ok(seen[0].includes("Bearer sk-mis"));
+  assert.ok(!JSON.stringify(listed).includes("sk-mis"));
+  const saved = await (await handle({ action: "settings_save", settings: { models: { groq: builtInPicks("groq"), mistral: [{ model: "mistral-large-3", price: { in: 0, out: 0 } }] } } }, deps)).json();
+  assert.deepEqual(saved.settings.models.mistral, [{ model: "mistral-large-3", name: "Mistral Large 3", price: { in: 2, out: 6 } }]);
+  assert.equal(saved.models.find((m: Any) => m.id === "mistral").model, "Mistral Large 3");
+  assert.deepEqual(saved.dropped, []);
+  assert.equal((await handle({ action: "models", provider: "openai" }, deps)).status, 400, "no key");
+  const settings = await deps.store.settings();
+  await deps.store.saveSettings({ ...settings, models: { groq: settings.models.groq } });
+  await must(db.rpc("delete_user_ai_key", { p_user_id: me, p_provider: "mistral" }).then((r) => ({ ...r, data: true })));
 });
 
 test("bad requests are turned away", async () => {

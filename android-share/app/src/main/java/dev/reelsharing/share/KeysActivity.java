@@ -1,6 +1,7 @@
 package dev.reelsharing.share;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -8,6 +9,7 @@ import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -15,8 +17,11 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -33,6 +38,20 @@ public final class KeysActivity extends Activity {
     private Screen screen;
     private JSONObject overview;
     private String busy;    // provider being saved or removed
+    private JSONObject chatView;      // the chat function's settings answer: holds the saving picks
+    private boolean settingsFailed;
+    private boolean loadedFresh;      // chatView came from the server this visit, not the cache
+    private int sending;
+
+    /** An edit to a copy of the chat settings. */
+    private interface Change {
+        void to(JSONObject settings) throws JSONException;
+    }
+
+    /** An edit to one saving list. */
+    private interface ListEdit {
+        void to(List<JSONObject> picks) throws JSONException;
+    }
 
     static void open(Context context) {
         context.startActivity(new Intent(context, KeysActivity.class));
@@ -59,8 +78,14 @@ public final class KeysActivity extends Activity {
         client = new ReelClient(getApplicationContext());
         screen = new Screen(this);
         overview = cached(this);
+        chatView = Chat.settings(this);
         if (overview != null) render(); else screen.loading("Checking your AI keys…");
         load();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        sendSettings(null);   // picks may have changed in chat settings meanwhile
     }
 
     private void load() {
@@ -96,6 +121,7 @@ public final class KeysActivity extends Activity {
     }
 
     private void render() {
+        int y = screen.scroll.getScrollY();
         screen.clear();
         screen.add(backBar(), 0);
         screen.add(Sheet.text(this, "AI keys", 30, Sheet.TEXT, Sheet.HEAD), 18);
@@ -124,7 +150,7 @@ public final class KeysActivity extends Activity {
             if (key == null || !forChat(key)) continue;
             if (first) {
                 screen.add(Sheet.label(this, "Only for the chat", Sheet.TEXT), 36);
-                screen.add(Sheet.text(this, "The chat already works with your Groq key. With more keys it can go on when"
+                screen.add(Sheet.text(this, "The chat uses the models you pick for each key. With more keys it can go on when"
                         + " one reaches its limit. Paid ones are used only after you set a monthly limit.",
                         15, Sheet.MUTED, Sheet.BODY), 10);
                 screen.add(Sheet.button(this, "Chat settings", false,
@@ -133,9 +159,11 @@ public final class KeysActivity extends Activity {
             }
             screen.add(card(key), 14);
         }
+        renderSaving();
         screen.add(Sheet.text(this, "Your keys are checked with the provider, then stored encrypted on the"
                 + " ReelSharing server. They never come back to this phone or the website, only their last"
                 + " 4 characters.", 12, Sheet.MUTED, Sheet.MONO), 22);
+        Scrolls.keep(screen.scroll, y);
     }
 
     private static String statusLine(String mode, int left, int limit) {
@@ -235,8 +263,8 @@ public final class KeysActivity extends Activity {
 
     private void save(JSONObject card, EditText input) {
         String provider = card.optString("provider");
-        String saved = card.optBoolean("paid") ? "Key saved. Set its monthly limit in chat settings to use it."
-                : forChat(card) ? "Key saved. The chat can use it now." : "Key saved. New saves use it.";
+        String saved = card.optBoolean("paid") ? "Key saved. Pick its models and set a monthly limit to use it."
+                : forChat(card) ? "Key saved. Pick its models to use it." : "Key saved. New saves use it.";
         String key = input.getText().toString().trim();
         if (key.isEmpty() || busy != null) {
             if (key.isEmpty()) toast("Paste the key first.");
@@ -260,7 +288,7 @@ public final class KeysActivity extends Activity {
             }
             JSONObject result = fresh;
             String said = message;
-            runOnUiThread(() -> {
+            ui(() -> {
                 busy = null;
                 if (result != null) {
                     overview = result;
@@ -268,6 +296,10 @@ public final class KeysActivity extends Activity {
                 }
                 render();
                 toast(said);
+                if (result != null) {
+                    sendSettings(null);   // the new key's state, and any picks it kept
+                    offerPicks(provider, card.optString("label", provider));
+                }
             });
         });
     }
@@ -292,11 +324,12 @@ public final class KeysActivity extends Activity {
                 // Shown below.
             }
             JSONObject result = fresh;
-            runOnUiThread(() -> {
+            ui(() -> {
                 busy = null;
                 if (result != null) {
                     overview = result;
                     remember(this, result);
+                    sendSettings(null);
                 }
                 render();
                 toast(result != null ? "Key removed." : "Couldn't remove it. Try again.");
@@ -317,6 +350,309 @@ public final class KeysActivity extends Activity {
 
     private void toast(String message) {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+    }
+
+    private void ui(Runnable op) {
+        runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) op.run(); });
+    }
+
+    @Override protected void onDestroy() {
+        Dialogs.closeAll(this);
+        super.onDestroy();
+    }
+
+    // ── Saving reels: which models write the notes and read the frames (docs/model-picking.md) ──
+
+    private JSONObject chatSettings() {
+        return chatView == null ? null : chatView.optJSONObject("settings");
+    }
+
+    /** A saved key the server will use (one at its limit still counts: it comes back). */
+    private boolean working(String provider) {
+        JSONArray keys = overview == null ? null : overview.optJSONArray("keys");
+        for (int i = 0; keys != null && i < keys.length(); i++) {
+            JSONObject key = keys.optJSONObject(i);
+            if (key != null && provider.equals(key.optString("provider"))) {
+                return key.optBoolean("set") && !"invalid".equals(key.optString("status", ""));
+            }
+        }
+        return false;
+    }
+
+    private void renderSaving() {
+        JSONObject settings = chatSettings();
+        if (settings != null && !settings.has("saving") && loadedFresh) return;   // an older server: nothing to pick
+        screen.add(Sheet.label(this, "Saving reels", Sheet.TEXT), 36);
+        screen.add(Sheet.text(this, "On your own keys, these models write each reel's notes and read its frames."
+                + " They're tried in order: when one reaches its limit, the next takes over. Listening to the"
+                + " sound always runs on your Groq key.", 15, Sheet.MUTED, Sheet.BODY), 10);
+        if (settings == null || !settings.has("saving")) {
+            if (settingsFailed) {
+                screen.add(Sheet.text(this, "Couldn't load these. Check your connection.", 14, Sheet.TEXT, Sheet.BODY), 14);
+                screen.add(Sheet.button(this, "Try again", false, v -> {
+                    settingsFailed = false;
+                    render();
+                    sendSettings(null);
+                }), 10);
+            } else {
+                screen.add(Sheet.text(this, "Loading…", 13, Sheet.MUTED, Sheet.MONO), 14);
+            }
+            return;
+        }
+        JSONObject saving = settings.optJSONObject("saving");
+        JSONObject limits = settings.optJSONObject("limits");
+        int max = chatView.optInt("max_save_picks", ModelPicker.MAX_SAVE_PICKS);
+        savingList("text", "Writes summaries", saving == null ? null : saving.optJSONArray("text"), limits, max);
+        savingList("vision", "Reads frames", saving == null ? null : saving.optJSONArray("vision"), limits, max);
+    }
+
+    private void savingList(String kind, String title, JSONArray picks, JSONObject limits, int max) {
+        int count = picks == null ? 0 : picks.length();
+        boolean summaries = "text".equals(kind);
+        screen.add(Sheet.text(this, title, 17, Sheet.TEXT, Sheet.BOLD), 22);
+        if (count == 0) {
+            if (summaries && working("groq")) {
+                screen.add(Sheet.text(this, "Reels can't be saved on your keys until you pick a model that"
+                        + " writes summaries.", 15, Sheet.SIGNAL, Sheet.BOLD), 8);
+                screen.add(Sheet.button(this, "Pick a model for summaries", true, v -> addSaving(kind)), 12);
+                return;
+            }
+            screen.add(Sheet.text(this, summaries ? "None yet." : "None yet. Reels are saved without reading their frames.",
+                    14, Sheet.MUTED, Sheet.BODY), 6);
+        } else {
+            LinearLayout list = Sheet.column(this, 8);
+            for (int i = 0; i < count; i++) {
+                JSONObject pick = picks.optJSONObject(i);
+                if (pick != null) list.addView(savingRow(kind, pick, i, count, limits));
+            }
+            screen.add(list, 10);
+        }
+        if (count < max) {
+            LinearLayout row = new LinearLayout(this);
+            row.addView(CollectionViews.chip(this, "Add a model", false, v -> addSaving(kind)));
+            screen.add(row, 10);
+        }
+    }
+
+    private View savingRow(String kind, JSONObject pick, int place, int count, JSONObject limits) {
+        String provider = pick.optString("provider");
+        String model = pick.optString("model");
+        String name = pick.optString("name", "").isEmpty() ? model : pick.optString("name");
+        boolean paid = pick.optJSONObject("price") != null;   // the server only keeps a price on paid models
+        boolean noLimit = paid && (limits == null || limits.optDouble(provider, 0) <= 0);
+
+        LinearLayout card = Sheet.column(this, 0);
+        card.setPadding(Sheet.px(this, 14), Sheet.px(this, 10), Sheet.px(this, 4), Sheet.px(this, 12));
+        card.setBackground(Sheet.shape(Sheet.SURFACE, Sheet.px(this, 12), 0, 0));
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout words = Sheet.column(this, 2);
+        words.addView(Sheet.text(this, name, 16, Sheet.TEXT, Sheet.BOLD));
+        words.addView(Sheet.text(this, ModelPicker.providerName(provider) + (paid ? " · paid" : " · free"),
+                12, Sheet.MUTED, Sheet.BODY));
+        top.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if (place > 0) top.addView(control("↑", "Move " + name + " up", () -> move(kind, place, -1)));
+        if (place < count - 1) top.addView(control("↓", "Move " + name + " down", () -> move(kind, place, 1)));
+        top.addView(control("✕", "Remove " + name, () -> editSaving(kind, list -> list.remove(place))));
+        card.addView(top);
+        if (noLimit) {
+            card.addView(ChatViews.mono(this, "SKIPPED UNTIL YOU SET A MONTHLY LIMIT", Sheet.SIGNAL), Sheet.wide(this, 8));
+            LinearLayout buttons = new LinearLayout(this);
+            buttons.addView(CollectionViews.chip(this, "Set a limit", true, v -> ModelPicker.limit(this,
+                    ModelPicker.providerName(provider), 0, amount -> setLimit(provider, amount))));
+            card.addView(buttons, Sheet.wide(this, 10));
+        }
+        return card;
+    }
+
+    private TextView control(String glyph, String description, Runnable action) {
+        TextView view = Sheet.text(this, glyph, 17, Sheet.MUTED, Sheet.BOLD);
+        view.setGravity(Gravity.CENTER);
+        view.setMinWidth(Sheet.px(this, 40));
+        view.setMinHeight(Sheet.px(this, 44));
+        view.setContentDescription(description);
+        view.setOnClickListener(v -> action.run());
+        return view;
+    }
+
+    private void move(String kind, int place, int by) {
+        editSaving(kind, list -> list.add(place + by, list.remove(place)));
+    }
+
+    /** Asks which key, then which of its models. */
+    private void addSaving(String kind) {
+        JSONObject settings = chatSettings();
+        if (settings == null || !settings.has("saving")) {
+            toast("Still loading. Try again in a moment.");
+            return;
+        }
+        List<String> providers = new ArrayList<>();
+        for (String provider : ModelPicker.SAVING_PROVIDERS) if (working(provider)) providers.add(provider);
+        if (providers.isEmpty()) {
+            toast("Add a key above first.");
+            return;
+        }
+        if (providers.size() == 1) {
+            pickSaving(kind, providers.get(0));
+            return;
+        }
+        Dialog[] shown = new Dialog[1];
+        LinearLayout list = Sheet.column(this, 8);
+        for (String provider : providers) {
+            String under = "groq".equals(provider) || "gemini".equals(provider) ? "Free"
+                    : "openrouter".equals(provider) ? "Free and paid models" : "Paid";
+            list.addView(ChatSettingsActivity.option(this, ModelPicker.providerName(provider), under, false, v -> {
+                Dialogs.dismiss(shown[0]);
+                pickSaving(kind, provider);
+            }));
+        }
+        shown[0] = new Sheet(this).sticker("Add a model", Sheet.SIGNAL).title("Which key?").view(list)
+                .link("Close", () -> { }).create();
+        Dialogs.show(this, shown[0]);
+    }
+
+    private void pickSaving(String kind, String provider) {
+        JSONObject settings = chatSettings();
+        if (settings == null || !settings.has("saving")) {
+            toast("Still loading. Try again in a moment.");
+            return;
+        }
+        JSONObject saving = settings.optJSONObject("saving");
+        JSONArray picks = saving == null ? null : saving.optJSONArray(kind);
+        List<String> already = new ArrayList<>();
+        for (int i = 0; picks != null && i < picks.length(); i++) {
+            JSONObject pick = picks.optJSONObject(i);
+            if (pick != null && provider.equals(pick.optString("provider"))) already.add(pick.optString("model"));
+        }
+        JSONObject limits = settings.optJSONObject("limits");
+        boolean noLimit = ModelPicker.paidProvider(provider) && (limits == null || limits.optDouble(provider, 0) <= 0);
+        String title = "text".equals(kind) ? "A model that writes summaries" : "A model that reads frames";
+        String message = noLimit ? "Paid models are used only after you set a monthly limit for "
+                + ModelPicker.providerName(provider) + "." : null;
+        int max = chatView.optInt("max_save_picks", ModelPicker.MAX_SAVE_PICKS);
+        ModelPicker.pickOne(this, client, provider, title, message, ModelPicker.savingRule(kind, provider, already),
+                chosen -> editSaving(kind, list -> {
+                    for (JSONObject m : chosen) {
+                        if (list.size() >= max) break;
+                        list.add(new JSONObject().put("provider", provider).put("model", m.optString("id"))
+                                .put("name", m.optString("name")));
+                    }
+                }));
+    }
+
+    /** Right after a key is saved: its models do nothing until they are picked. */
+    private void offerPicks(String provider, String label) {
+        JSONObject settings = chatSettings();
+        String[][] groups = settings != null && settings.has("models") ? ModelPicker.groups(provider) : new String[0][];
+        JSONObject saving = settings == null ? null : settings.optJSONObject("saving");
+        JSONArray text = saving == null ? null : saving.optJSONArray("text");
+        boolean summaries = saving != null && (text == null || text.length() == 0)
+                && java.util.Arrays.asList(ModelPicker.SAVING_PROVIDERS).contains(provider);
+        if (groups.length == 0 && !summaries) return;
+        Sheet sheet = new Sheet(this).sticker("Models", Sheet.SIGNAL).title("Pick models for " + label + "?")
+                .message("A key does nothing until you pick which of its models to use. You can change them any time.");
+        boolean first = true;
+        for (String[] group : groups) {
+            String words = group[2] + (summaries ? " for the chat" : "");
+            Runnable open = () -> pickGroup(group[0], group[1], provider);
+            if (first) sheet.primary(words, open); else sheet.secondary(words, open);
+            first = false;
+        }
+        if (summaries) {
+            Runnable open = () -> pickSaving("text", provider);
+            if (first) sheet.primary("Pick a model for summaries", open);
+            else sheet.secondary("Pick a model for summaries", open);
+        }
+        sheet.link("Not now", () -> { });
+        Dialogs.show(this, sheet.create());
+    }
+
+    private void pickGroup(String group, String name, String provider) {
+        JSONObject settings = chatSettings();
+        if (settings == null || !settings.has("models")) {
+            toast("Still loading. Try again in a moment.");
+            return;
+        }
+        ModelPicker.pickForGroup(this, client, chatView, group, name, provider,
+                chosen -> change(s -> ModelPicker.putGroup(s, group, chosen)));
+    }
+
+    private void editSaving(String kind, ListEdit edit) {
+        change(s -> {
+            JSONObject saving = s.optJSONObject("saving");
+            if (saving == null) {
+                saving = new JSONObject();
+                s.put("saving", saving);
+            }
+            JSONArray now = saving.optJSONArray(kind);
+            List<JSONObject> list = new ArrayList<>();
+            for (int i = 0; now != null && i < now.length(); i++) {
+                JSONObject pick = now.optJSONObject(i);
+                if (pick != null) list.add(pick);
+            }
+            edit.to(list);
+            JSONArray out = new JSONArray();
+            for (JSONObject pick : list) out.put(pick);
+            saving.put(kind, out);
+        });
+    }
+
+    private void setLimit(String provider, double amount) {
+        change(s -> {
+            JSONObject limits = s.optJSONObject("limits");
+            if (limits == null) {
+                limits = new JSONObject();
+                s.put("limits", limits);
+            }
+            if (amount <= 0) limits.remove(provider); else limits.put(provider, amount);
+        });
+    }
+
+    /** Shown at once, then sent. The whole settings go up: the server rebuilds them from what it gets. */
+    private void change(Change change) {
+        JSONObject settings = chatSettings();
+        if (settings == null) return;
+        try {
+            JSONObject next = new JSONObject(settings.toString());
+            change.to(next);
+            chatView = new JSONObject(chatView.toString()).put("settings", next);
+            if (overview != null) render();
+            sendSettings(next);
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Save the chat settings (null: only read them), in order: the last change must also arrive last. */
+    private void sendSettings(JSONObject settings) {
+        int ticket = ++sending;
+        ReelClient.IO.execute(() -> {
+            try {
+                JSONObject body = settings == null ? new JSONObject().put("action", "settings")
+                        : new JSONObject().put("action", "settings_save").put("settings", settings);
+                JSONObject fresh = client.chat(body);
+                ui(() -> {
+                    if (settings != null) ModelPicker.showDropped(this, fresh);
+                    if (ticket != sending) return;   // a later change is on its way
+                    Chat.rememberSettings(this, fresh);
+                    chatView = fresh;
+                    loadedFresh = true;
+                    settingsFailed = false;
+                    if (overview != null) render();
+                });
+            } catch (Exception e) {
+                ui(() -> {
+                    if (ticket != sending) return;
+                    if (settings != null) {
+                        toast("Not saved. Check your connection.");
+                        chatView = Chat.settings(this);
+                    } else if (chatView == null) {
+                        settingsFailed = true;
+                    }
+                    if (overview != null) render();
+                });
+            }
+        });
     }
 
     /** "3 FREE REELS LEFT" etc. for the vault banner; null when nothing needs saying. */

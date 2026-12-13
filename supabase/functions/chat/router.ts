@@ -1,5 +1,5 @@
 // Which model runs next: order, choice, limits, spend, and switching when one fails.
-import { BETTER, cost, GROUPS, type Route, route } from "./models.ts";
+import { BETTER, cost, GROUPS, pickRoute, type Route } from "./models.ts";
 import type { Settings } from "./settings.ts";
 import type { CallModel, ModelReply, ModelRequest } from "./types.ts";
 import { asProviderError, ProviderError } from "./errors.ts";
@@ -94,12 +94,20 @@ export class Router {
     return null;
   }
 
+  /** A group's routes are the models its owner picked, in their order. Nothing picked: the group isn't used. */
+  routesOf(id: string): Route[] {
+    if (id === BETTER.id) return [BETTER];
+    const paid = GROUPS.find((g) => g.id === id)?.paid;
+    // A paid model without a price could never be kept under the monthly limit.
+    return (this.o.settings.models[id] ?? []).filter((pick) => !paid || pick.price).map((pick) => pickRoute(id, pick));
+  }
+
   candidates(choice: string | null): Route[] {
-    const of = (id: string) => (id === BETTER.id ? [BETTER] : (GROUPS.find((g) => g.id === id)?.routes ?? []).map(route));
+    const of = (id: string) => this.routesOf(id);
     const chosen = choice ? of(choice) : [];
     if (choice && this.o.settings.only_chosen) return chosen;
     const rest = this.o.settings.order.filter((id) => !this.o.settings.off.includes(id)).flatMap(of);
-    return [...chosen, ...rest.filter((r) => !chosen.includes(r))];
+    return [...chosen, ...rest.filter((r) => !chosen.some((c) => c.id === r.id))];
   }
 
   async run(choice: string | null, build: (r: Route) => ModelRequest, onText: (delta: string) => void): Promise<Answer> {
@@ -119,7 +127,7 @@ export class Router {
           if (this.o.deadline - this.now() < 3000) throw new NoModel("failed", "That took too long. Try again.");
           try {
             const reply = await this.once(r, build(r), onText);
-            const other = wanted && !this.candidates(choice).slice(0, this.chosenCount(choice)).includes(r);
+            const other = wanted && !this.candidates(choice).slice(0, this.chosenCount(choice)).some((c) => c.id === r.id);
             return { ...reply, route: r, instead: other ? { wanted: wanted.label, why: WHY[why ?? "server"] } : null };
           } catch (e) {
             if (e instanceof CutOff) throw e;
@@ -179,7 +187,7 @@ export class Router {
   }
 
   private chosenCount(choice: string | null): number {
-    return !choice ? 0 : choice === BETTER.id ? 1 : GROUPS.find((g) => g.id === choice)?.routes.length ?? 0;
+    return !choice ? 0 : this.routesOf(choice).length;
   }
 
   private async once(r: Route, request: ModelRequest, onText: (delta: string) => void): Promise<ModelReply> {

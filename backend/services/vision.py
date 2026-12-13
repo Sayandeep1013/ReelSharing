@@ -1,7 +1,8 @@
 """
-Analyze video frames with a Groq vision model, on the job's vision key (services/ai_keys.py).
-While Muse Ember is free on OpenRouter, it reads all of a reel's frames in one call first
-and Groq is the fallback (services/openrouter.py).
+Analyze video frames.
+On the user's own keys: the models they picked for reading frames, in order (services/save_models.py).
+On the app's keys: Muse Ember on OpenRouter reads all frames in one call while it's free, then
+Groq's vision model frame by frame (services/openrouter.py).
 """
 import base64
 import asyncio
@@ -9,7 +10,7 @@ import json
 import logging
 import re
 from config import settings
-from services import ai_keys, openrouter
+from services import ai_keys, openrouter, save_models
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,15 @@ _TOGETHER_PROMPT = (
 )
 
 
+def _together_content(frames: list[dict]) -> list[dict]:
+    content = []
+    for n, frame in enumerate(frames, 1):
+        content.append({"type": "text", "text": f"Frame {n} (at {frame['timestamp_seconds']:.0f}s):"})
+        content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_encode_image(frame['path'])}"}})
+    content.append({"type": "text", "text": _TOGETHER_PROMPT.format(n=len(frames))})
+    return content
+
+
 def parse_together(reply: str, frames: list[dict]) -> list[dict] | None:
     """Frames with description and ocr_text from one JSON reply, or None if it doesn't cover every frame."""
     try:
@@ -83,16 +93,11 @@ async def _analyze_together(frames: list[dict]) -> list[dict] | None:
     """All frames in one Muse Ember call on OpenRouter, or None: then each goes to Groq."""
     if not frames or not openrouter.active():
         return None
-    content = []
     try:
-        for n, frame in enumerate(frames, 1):
-            content.append({"type": "text", "text": f"Frame {n} (at {frame['timestamp_seconds']:.0f}s):"})
-            content.append({"type": "image_url",
-                            "image_url": {"url": f"data:image/jpeg;base64,{_encode_image(frame['path'])}"}})
+        content = _together_content(frames)
     except OSError as e:
         logger.warning("Vision: couldn't read a frame for OpenRouter (%s); using Groq", e)
         return None
-    content.append({"type": "text", "text": _TOGETHER_PROMPT.format(n=len(frames))})
     reply = await openrouter.chat([{"role": "user", "content": content}],
                                   max_tokens=450 * len(frames), temperature=0.2, json_mode=True)
     if reply is None:
@@ -105,7 +110,45 @@ async def _analyze_together(frames: list[dict]) -> list[dict] | None:
     return results
 
 
+async def _own_frames(frames: list[dict]) -> list[dict]:
+    """The user's picks for reading frames, in order. Frames stay unread when none can."""
+    blank = [{**f, "description": "", "ocr_text": ""} for f in frames]
+    try:
+        together = _together_content(frames)
+    except OSError as e:
+        logger.error("Vision: couldn't read the frames: %s", e)
+        return blank
+
+    async def attempt(pick: dict, key: str):
+        if pick["provider"] == "groq":  # one frame a call, as Groq's vision models are used to
+            results, tokens_in, tokens_out = [], 0, 0
+            for i, frame in enumerate(frames):
+                if i:
+                    await asyncio.sleep(2.1)
+                content = [{"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{_encode_image(frame['path'])}"}},
+                           {"type": "text", "text": _FRAME_PROMPT}]
+                text, a, b = await save_models.call("groq", key, pick["model"], [{"role": "user", "content": content}],
+                                                    max_tokens=450, temperature=0.2)
+                ocr_text, description = split_reply(text)
+                results.append({**frame, "description": description, "ocr_text": ocr_text})
+                tokens_in, tokens_out = tokens_in + a, tokens_out + b
+            return results, tokens_in, tokens_out
+        text, a, b = await save_models.call(pick["provider"], key, pick["model"], [{"role": "user", "content": together}],
+                                            max_tokens=450 * len(frames), temperature=0.2, json_mode=True)
+        parsed = parse_together(save_models.json_text(text), frames)
+        if parsed is None:
+            raise save_models.Trouble(0, f"The reply didn't cover all {len(frames)} frames")
+        return parsed, a, b
+
+    messages = [{"role": "user", "content": together}]
+    result = await save_models.rotate("vision", attempt, save_models.prompt_tokens(messages),
+                                      450 * len(frames), required=False)
+    return result if result is not None else blank
+
+
 async def analyze_frame(frame_info: dict) -> dict:
+    if ai_keys.current().source == "own":
+        return (await _own_frames([frame_info]))[0]
     together = await _analyze_together([frame_info])
     return together[0] if together else await _groq_frame(frame_info)
 
@@ -151,6 +194,8 @@ async def analyze_frames(frames: list[dict]) -> list[dict]:
     the Groq vision rate limit of ~30 RPM.
     """
     logger.info("Vision: starting analysis of %d frames", len(frames))
+    if frames and ai_keys.current().source == "own":
+        return await _own_frames(frames)
     together = await _analyze_together(frames)
     if together is not None:
         return together

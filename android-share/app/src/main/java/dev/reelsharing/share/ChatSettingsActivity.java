@@ -21,7 +21,6 @@ import java.util.Locale;
 
 /** Which AI models answer, in what order, for what, and how much the paid ones may spend a month. */
 public final class ChatSettingsActivity extends Activity {
-    private static final double[] LIMITS = {0.5, 1, 2, 5, 10};
     private static final String[][] PURPOSES = {
             {"everyday", "Everyday questions"}, {"big", "Questions across many saves"},
             {"actions", "Doing things for you"}, {"general", "Things not in your saves"}};
@@ -63,6 +62,7 @@ public final class ChatSettingsActivity extends Activity {
                         : new JSONObject().put("action", "settings_save").put("settings", settings);
                 JSONObject fresh = client.chat(body);
                 ui(() -> {
+                    if (settings != null) ModelPicker.showDropped(this, fresh);
                     if (ticket != sending) return;   // a later change is on its way
                     Chat.rememberSettings(this, fresh);
                     view = fresh;
@@ -180,6 +180,10 @@ public final class ChatSettingsActivity extends Activity {
         String key = model.optString("key");
         boolean paid = model.optBoolean("paid");
         boolean off = strings(settings().optJSONArray("off")).contains(id);
+        boolean picking = settings().has("models");   // an older server has no picks
+        JSONObject chosen = settings().optJSONObject("models");
+        JSONArray picks = chosen == null ? null : chosen.optJSONArray(id);
+        boolean needsPick = picking && (picks == null || picks.length() == 0);
         double limit = amount(settings().optJSONObject("limits"), model);
         double used = amount(view.optJSONObject("spent"), model);
 
@@ -190,17 +194,20 @@ public final class ChatSettingsActivity extends Activity {
         top.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout words = Sheet.column(this, 2);
         words.addView(Sheet.text(this, name, 16, Sheet.TEXT, Sheet.BOLD));
-        words.addView(Sheet.text(this, model.optString("model"), 12, Sheet.MUTED, Sheet.BODY));
+        String under = !picking ? model.optString("model") : needsPick
+                ? ("ok".equals(key) ? "No models picked yet" : "") : ModelPicker.names(picks);
+        if (!under.isEmpty()) words.addView(Sheet.text(this, under, 12, Sheet.MUTED, Sheet.BODY));
         top.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         if (place > 0) top.addView(arrow("↑", "Move " + name + " up", order, place, -1));
         if (place < order.size() - 1) top.addView(arrow("↓", "Move " + name + " down", order, place, 1));
         card.addView(top);
 
         long resting = Times.parse(model.optString("resting_until"));
-        boolean on = "ok".equals(key) && !off && (!paid || limit > 0);
+        boolean on = "ok".equals(key) && !off && !needsPick && (!paid || limit > 0);
         String state;
         if ("missing".equals(key)) state = "NO KEY";
         else if ("invalid".equals(key)) state = "KEY REJECTED";
+        else if (needsPick) state = "PICK A MODEL";
         else if (off) state = "OFF";
         else if (paid && limit <= 0) state = "OFF UNTIL YOU SET A MONTHLY LIMIT";
         else if (resting > System.currentTimeMillis()) {
@@ -208,24 +215,38 @@ public final class ChatSettingsActivity extends Activity {
         } else if (paid) {
             state = ChatText.money(used).toUpperCase(Locale.ROOT) + " OF " + ChatText.money(limit) + " THIS MONTH";
         } else state = "FREE · ON";
-        card.addView(ChatViews.mono(this, state, on ? Sheet.TEXT : Sheet.MUTED), Sheet.wide(this, 8));
+        int color = "ok".equals(key) && needsPick ? Sheet.SIGNAL : on ? Sheet.TEXT : Sheet.MUTED;
+        card.addView(ChatViews.mono(this, state, color), Sheet.wide(this, 8));
 
         if ("ok".equals(key)) {
+            if (picking) {
+                LinearLayout pickRow = new LinearLayout(this);
+                pickRow.addView(CollectionViews.chip(this, needsPick ? "Pick models" : "Change models", needsPick,
+                        v -> pickModels(model)));
+                card.addView(pickRow, Sheet.wide(this, 10));
+            }
             LinearLayout buttons = new LinearLayout(this);
             if (paid) {
-                buttons.addView(CollectionViews.chip(this, limit > 0 ? "Change limit" : "Set a limit", limit <= 0,
-                        v -> limit(model, limit)));
+                buttons.addView(CollectionViews.chip(this, limit > 0 ? "Change limit" : "Set a limit",
+                        limit <= 0 && !needsPick, v -> limit(model, limit)));
             }
-            if (!paid || limit > 0) {
+            if ((!paid || limit > 0) && !needsPick) {
                 buttons.addView(CollectionViews.chip(this, off ? "Turn on" : "Turn off", false, v -> change(s -> {
                     List<String> now = strings(s.optJSONArray("off"));
                     if (!now.remove(id)) now.add(id);
                     s.put("off", new JSONArray(now));
                 })));
             }
-            card.addView(buttons, Sheet.wide(this, 10));
+            if (buttons.getChildCount() > 0) card.addView(buttons, Sheet.wide(this, 8));
         }
         return card;
+    }
+
+    /** Which of the key's models this group uses, in order. */
+    private void pickModels(JSONObject group) {
+        String id = group.optString("id");
+        ModelPicker.pickForGroup(this, client, view, id, group.optString("name"), group.optString("provider"),
+                chosen -> change(s -> ModelPicker.putGroup(s, id, chosen)));
     }
 
     private static double amount(JSONObject dollars, JSONObject model) {
@@ -249,16 +270,7 @@ public final class ChatSettingsActivity extends Activity {
 
     private void limit(JSONObject model, double now) {
         String provider = model.optString("provider");
-        Sheet sheet = new Sheet(this).sticker("Monthly limit", Sheet.SIGNAL)
-                .title("How much may " + model.optString("name") + " spend a month?")
-                .message("It stops before it would pass this. Set a limit on the provider's own site too, as a second lock.");
-        for (double amount : LIMITS) {
-            String words = ChatText.money(amount) + (amount == 1 ? "  (suggested)" : "") + (amount == now ? "  ✓" : "");
-            sheet.secondary(words, () -> setLimit(provider, amount));
-        }
-        if (now > 0) sheet.link("Turn it off", () -> setLimit(provider, 0));
-        else sheet.link("Not now", () -> { });
-        Dialogs.show(this, sheet.create());
+        ModelPicker.limit(this, model.optString("name"), now, amount -> setLimit(provider, amount));
     }
 
     private void setLimit(String provider, double amount) {
@@ -288,15 +300,18 @@ public final class ChatSettingsActivity extends Activity {
             JSONObject m = models.optJSONObject(i);
             if (m == null || !"ok".equals(m.optString("key"))) continue;
             String id = m.optString("id");
+            boolean needsPick = m.optBoolean("needs_pick");
             boolean noLimit = m.optBoolean("paid") && amount(limits, m) <= 0;
-            String under = noLimit ? "Set a monthly limit in chat settings first"
+            boolean blocked = needsPick || noLimit;
+            String under = needsPick ? "Pick a model in chat settings first"
+                    : noLimit ? "Set a monthly limit in chat settings first"
                     : m.optString("model") + (m.optBoolean("paid") ? " · paid" : " · free");
             View row = option(activity, m.optString("name"), under, id.equals(current), v -> {
-                if (noLimit) return;
+                if (blocked) return;
                 Dialogs.dismiss(shown[0]);
                 picked.on(id);
             });
-            if (noLimit) row.setAlpha(0.5f);
+            if (blocked) row.setAlpha(0.5f);
             list.addView(row);
         }
         ScrollView scroll = new ScrollView(activity);
@@ -309,7 +324,7 @@ public final class ChatSettingsActivity extends Activity {
         Dialogs.show(activity, shown[0]);
     }
 
-    private static View option(Activity activity, String name, String under, boolean on, View.OnClickListener click) {
+    static View option(Activity activity, String name, String under, boolean on, View.OnClickListener click) {
         LinearLayout row = Sheet.column(activity, 2);
         row.setPadding(Sheet.px(activity, 14), Sheet.px(activity, 10), Sheet.px(activity, 14), Sheet.px(activity, 10));
         row.setBackground(Sheet.shape(Sheet.RAISED, Sheet.px(activity, 12), on ? Sheet.px(activity, 1) : 0, Sheet.SIGNAL));

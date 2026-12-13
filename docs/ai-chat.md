@@ -23,8 +23,9 @@ which is what a question falls back to when no model can answer.
 
 | File | What it does |
 |---|---|
-| `models.ts` | Every model, its price and its `@name`. The one place to change them |
-| `settings.ts` | The user's order, switches, monthly limits and model per purpose |
+| `models.ts` | Providers, `@names`, and the built-in models keys saved before picking keep |
+| `settings.ts` | The user's order, switches, monthly limits, model per purpose and picked models |
+| `catalog.ts`, `picks.ts` | The models on a key, and checking picks ([model-picking.md](model-picking.md)) |
 | `router.ts` | Picks a model, switches when one fails, keeps spending under the limit |
 | `openai.ts`, `anthropic.ts` | The two ways of talking to a model |
 | `specs.ts`, `tools.ts` | What the model can call, and what each call does |
@@ -122,7 +123,9 @@ An action tool only writes down what should happen. The phone carries it out thr
 
 Automatic order: Groq, Gemini, OpenRouter's free models, then Claude Haiku, OpenAI, OpenRouter and
 Mistral. The user can reorder them, turn them off, choose one per purpose, or pick one for a single
-question with the button under the message box or by starting with `@haiku`.
+question with the button under the message box or by starting with `@haiku`. Each provider runs the
+models its owner picked from the key's own list, in order; a provider with nothing picked isn't used
+([model-picking.md](model-picking.md)).
 
 | What happened | What the router does |
 |---|---|

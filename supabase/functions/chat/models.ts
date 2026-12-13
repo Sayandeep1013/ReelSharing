@@ -1,4 +1,6 @@
-// Every model the chat can use, in the order it is tried. The one place model names and prices live.
+// The providers the chat can use, and the models it used before people picked their own
+// (docs/model-picking.md). A key is used only with models its owner picked; the built-in
+// routes below fill in picks for keys saved before picking existed, and keep their ids.
 
 export type Provider = "groq" | "gemini" | "openrouter" | "anthropic" | "openai" | "mistral";
 
@@ -20,6 +22,21 @@ const GEMINI = "https://generativelanguage.googleapis.com/v1beta/openai/chat/com
 const OPENROUTER = "https://openrouter.ai/api/v1/chat/completions";
 const OPENAI = "https://api.openai.com/v1/chat/completions";
 const MISTRAL = "https://api.mistral.ai/v1/chat/completions";
+
+export const PROVIDERS: Provider[] = ["groq", "gemini", "openrouter", "anthropic", "openai", "mistral"];
+export const PROVIDER_NAMES: Record<Provider, string> = {
+  groq: "Groq", gemini: "Gemini", openrouter: "OpenRouter", anthropic: "Claude", openai: "OpenAI", mistral: "Mistral",
+};
+const URLS: Partial<Record<Provider, string>> = { groq: GROQ, gemini: GEMINI, openrouter: OPENROUTER, openai: OPENAI, mistral: MISTRAL };
+/** Providers whose models cost nothing on the keys people add here. */
+export const FREE_PROVIDERS: Provider[] = ["groq", "gemini"];
+
+/** A model the user picked from their key's list. Name and price come from the provider's list, never from the app. */
+export interface Pick {
+  model: string;
+  name: string;
+  price?: { in: number; out: number };
+}
 
 export const ROUTES: Route[] = [
   { id: "groq", provider: "groq", model: "openai/gpt-oss-120b", label: "Groq · GPT-OSS 120B", room: "small", url: GROQ, extra: { reasoning_effort: "medium" } },
@@ -47,13 +64,38 @@ export const GROUPS: { id: string; routes: string[]; paid: boolean; provider: Pr
   { id: "groq", routes: ["groq", "groq_small"], paid: false, provider: "groq", name: "Groq", aliases: ["groq"] },
   { id: "gemini", routes: ["gemini"], paid: false, provider: "gemini", name: "Gemini", aliases: ["gemini", "google"] },
   { id: "openrouter_free", routes: ["openrouter_free", "openrouter_free_any"], paid: false, provider: "openrouter", name: "OpenRouter (free models)", aliases: ["free"] },
-  { id: "anthropic", routes: ["anthropic"], paid: true, provider: "anthropic", name: "Claude Haiku", aliases: ["haiku", "claude", "anthropic"] },
+  { id: "anthropic", routes: ["anthropic"], paid: true, provider: "anthropic", name: "Claude", aliases: ["haiku", "claude", "anthropic"] },
   { id: "openai", routes: ["openai"], paid: true, provider: "openai", name: "OpenAI", aliases: ["openai", "gpt", "luna"] },
   { id: "openrouter", routes: ["openrouter", "openrouter_second"], paid: true, provider: "openrouter", name: "OpenRouter", aliases: ["openrouter"] },
   { id: "mistral", routes: ["mistral"], paid: true, provider: "mistral", name: "Mistral", aliases: ["mistral"] },
 ];
 
 export const SONNET = { id: "anthropic_better", name: "Claude Sonnet", provider: "anthropic" as Provider, aliases: ["sonnet"] };
+
+/** What keys saved before picking existed were using: filled in once by migration 20261217_model_picks.sql. */
+export function builtInPicks(groupId: string): Pick[] {
+  const group = GROUPS.find((g) => g.id === groupId);
+  return (group?.routes ?? []).map(route).map((r) => ({
+    model: r.model, name: r.label.replace(/^[^·]*·\s*/, ""), ...(r.price ? { price: r.price } : {}),
+  }));
+}
+
+/** The route for one of a group's picks. A pick of a built-in model keeps that route's id, settings and size. */
+export function pickRoute(groupId: string, pick: Pick): Route {
+  const group = GROUPS.find((g) => g.id === groupId);
+  if (!group) throw new Error(`Unknown group ${groupId}`);
+  const known = group.routes.map(route).find((r) => r.model === pick.model);
+  return {
+    id: known?.id ?? `${group.id}:${pick.model}`,
+    provider: group.provider,
+    model: pick.model,
+    label: known?.label ?? (pick.name.startsWith(PROVIDER_NAMES[group.provider]) ? pick.name : `${PROVIDER_NAMES[group.provider]} · ${pick.name}`),
+    ...(group.paid && pick.price ? { price: pick.price } : {}),
+    room: known?.room ?? (group.provider === "groq" ? "small" : "large"),
+    url: URLS[group.provider],
+    ...(known?.extra ? { extra: known.extra } : {}),
+  };
+}
 
 export function route(id: string): Route {
   const found = id === BETTER.id ? BETTER : ROUTES.find((r) => r.id === id);

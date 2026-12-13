@@ -4,9 +4,9 @@ A memory vault for the videos you save. Share an Instagram reel, a YouTube video
 
 It's made for the reel you saved because it looked useful, then never opened again.
 
-**Web:** [reel-sharing.vercel.app](https://reel-sharing.vercel.app) · **Android:** [latest APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest)
+**Web:** [reel-sharing.vercel.app](https://reel-sharing.vercel.app) · **Android 0.10.0:** [download the APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest/download/ReelSharing-android.apk) ([release notes](https://github.com/Sayandeep1013/ReelSharing/releases/latest))
 
-![The ReelSharing Android app: the vault, a save, the share popup and delete](screenshots/readme/android-overview.png)
+![The ReelSharing Android app: Home with the card pile, collections, Saves, Ask and You](screenshots/readme/android-overview.png)
 
 ## What it does
 
@@ -14,7 +14,7 @@ It's made for the reel you saved because it looked useful, then never opened aga
 - **It does the reading for you.** It transcribes the audio, reads text that only appears on screen from key frames (recipe steps, diagrams, captions), then writes a summary, key points and structured details (ingredients, steps, game settings and so on).
 - **It remembers why you saved it.** Each save gets an intent (try, learn, buy, watch, visit…) and a short to-do list. Tick items off or add your own. Ticking the last one marks the save done.
 - **A recap on every visit.** You see what's new since you last looked, what to do next, reminders that are due, and older saves you never opened.
-- **Ask your saves (Android).** A chat that finds a reel you half remember, answers from what was said or shown in it, lists every theme across a topic, and adds to-dos, reminders and collections for you, with Undo. It runs on your own AI keys.
+- **Ask your saves.** A chat that finds a reel you half remember, answers from what was said or shown in it, lists every theme across a topic, and adds to-dos, reminders and collections for you, with Undo. It runs on your own AI keys, and your chats are kept on the phone and in your account, so they match on the website.
 - **Search and related saves.** Search by title, tag, category, or meaning (semantic search). Each note also lists similar saves.
 - **Delete for real.** Deleting a save removes its note, frames, transcript vectors and stored images, and drops it from every to-do list and recap.
 - **Honest when blocked.** Instagram and YouTube often block cloud servers. When that happens ReelSharing falls back to the post's caption and cover image, and labels the note as made from those, so you know it isn't from the video.
@@ -23,39 +23,53 @@ More detail: [AI chat](docs/ai-chat.md) · [facts and topics](docs/reel-facts.md
 
 ## Android app
 
-Version **0.9.0**. [Download the APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest) · [setup and build guide](android-share/)
+Version **0.10.0**. [Download the APK](https://github.com/Sayandeep1013/ReelSharing/releases/latest/download/ReelSharing-android.apk) · [release notes](https://github.com/Sayandeep1013/ReelSharing/releases/latest) · [setup and build guide](android-share/)
 
 <table>
   <tr>
-    <td width="33%"><img src="screenshots/readme/android-01-home.png" alt="Vault home: recap headline, counts and what to do next"></td>
-    <td width="33%"><img src="screenshots/readme/android-02-save.png" alt="A save: cover, summary and to-dos"></td>
-    <td width="33%"><img src="screenshots/readme/android-05-list.png" alt="All saves with covers, intent and to-do counts"></td>
+    <td width="33%"><img src="screenshots/readme/android-home.png" alt="Home: the saves you never opened, dealt as a pile of cards with Not now, Remind me, Done and Shuffle"></td>
+    <td width="33%"><img src="screenshots/readme/android-collections.png" alt="Home lower down: open to-dos and collections shown as fanned covers"></td>
+    <td width="33%"><img src="screenshots/readme/android-saves.png" alt="Saves: every save as a cover, with filters, sort, size and select"></td>
   </tr>
   <tr>
-    <td><b>Vault.</b> What's new, open to-dos, and saves you never opened.</td>
-    <td><b>A save.</b> Summary, key points and to-dos you can tick.</td>
-    <td><b>Every save.</b> Filter by Active, New, Done or All. Long-press to delete.</td>
+    <td><b>Home.</b> Your open saves as a pile. Swipe right for done, left for later, up to be reminded.</td>
+    <td><b>Next up and collections.</b> Tick a to-do in place. Each collection is a fan of its covers.</td>
+    <td><b>Saves.</b> Two, three or four across, or a list. Hold a cover to peek, tick to pick several.</td>
+  </tr>
+  <tr>
+    <td><img src="screenshots/readme/android-ask.png" alt="Ask: carry on an earlier chat or ask something new"></td>
+    <td><img src="screenshots/readme/android-you.png" alt="You: a map of your topics, Reel Wrapped and what the chat remembers"></td>
+    <td></td>
+  </tr>
+  <tr>
+    <td><b>Ask.</b> Find a reel you half remember, or have it set to-dos and reminders for you.</td>
+    <td><b>You.</b> A map of what you're into, Reel Wrapped, and what the chat remembers.</td>
+    <td></td>
   </tr>
 </table>
 
 - **Open it from the icon** for the full vault. **Share to it** from another app and you're straight back to scrolling. It saves in the background and a notification tells you when it's in your vault.
-- Signs in with Google in a browser tab and returns straight to the app.
+- **The menu and Settings** (top right): to-dos, reminders, collections, earlier chats, Reel Wrapped; the accent colour, the screen it opens on, swipe actions, notifications, AI keys and syncing.
+- Signs in with Google's own account sheet inside the app. If that isn't available, it signs in through the browser instead.
 - Installs its own signed updates: the app checks the APK's package, version, SHA-256 and signing certificate first, and nothing installs until you approve it.
 - Runs on Android 6 and later. Plain Java with no third-party libraries.
 
 ## Web app
 
-![Landing page](screenshots/readme/01-landing.png)
+[reel-sharing.vercel.app](https://reel-sharing.vercel.app) has the app's layout on a bigger screen: Home with the pile and what's next, Saves as covers or details, Ask with the same chats as the phone, collections, to-dos and Settings. It comes in a light and a dark theme, or follows your device. See [docs/website.md](docs/website.md).
 
-Notes in the vault, with AI-assigned category, tags and summary:
-
-![Vault notes with tags and summaries](screenshots/readme/03-vault.png)
+<table>
+  <tr>
+    <td width="50%"><img src="screenshots/readme/web-front-dark.png" alt="The front page in the dark theme"></td>
+    <td width="50%"><img src="screenshots/readme/web-front-light.png" alt="The front page in the light theme"></td>
+  </tr>
+</table>
 
 ## Stack
 
 | Layer | Technology |
 |---|---|
-| Android | Java, Android SDK 35 (min 23), Custom Tabs, Android Keystore |
+| Android | Java, Android SDK 35 (min 23), Credential Manager (Google sign-in), Custom Tabs, Android Keystore |
 | Frontend | Next.js 16, React 19, Tailwind CSS on Vercel |
 | Backend | FastAPI (Python) on Render |
 | AI | Groq: `whisper-large-v3-turbo` (speech), `openai/gpt-oss-120b` (notes), `qwen/qwen3.8-27b` (frames). Tavily for research links, Jina Reader for page fallbacks |
@@ -76,6 +90,7 @@ screenshots/    Images used in this README
 
 ## Releases
 
+- **Android 0.10.0** is a new look: Home, Saves, Ask and You in a bottom bar, a card pile to swipe, collections as fans, saves as covers with a peek, a menu and a Settings screen, chats kept on every device, and Google sign-in inside the app. The website was redesigned to match, with a dark theme. See the [release notes](android-share/release-notes/0.10.0.md).
 - **Android 0.9.0** adds what you're into, with scores and a map of your topics, and Reel Wrapped: your month as a story you can share. All worked out on the phone. See [docs/profile.md](docs/profile.md).
 - **Android 0.8.0** adds the chat, a list of what it knows about you, reminders that notify, and more AI providers with monthly limits. See [docs/ai-chat.md](docs/ai-chat.md).
 - **Android 0.7.0** adds collections the AI makes from what you save, a command box to organize in plain words, layouts that fit each kind of save (recipes, places, products, ideas) and related saves. See [docs/collections.md](docs/collections.md).
